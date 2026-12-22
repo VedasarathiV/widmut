@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 0) {
@@ -9,32 +10,43 @@ struct RootView: View {
             // A ZStack, so the old and new page overlap while they cross-fade instead of
             // sharing the width side by side.
             ZStack {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        PageHeader(page: model.page)
-                        content
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 24) {
+                            PageHeader(page: model.page)
+                            content
+                        }
+                        .padding(.horizontal, 36)
+                        .padding(.top, 40)
+                        .padding(.bottom, 40)
+                        .frame(maxWidth: 1400, alignment: .leading)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, 36)
-                    .padding(.top, 40)
-                    .padding(.bottom, 40)
-                    .frame(maxWidth: 1400, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                }
-                .scrollIndicators(.automatic)
-                .overlayPreferenceValue(BottomBarKey.self, alignment: .bottom) { bar in
-                    ZStack {
-                        if let bar {
-                            bar.view
-                                .frame(maxWidth: 1000)
-                                .padding(.horizontal, 36)
-                                .padding(.bottom, 20)
-                                .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .scrollIndicators(.automatic)
+                    .overlayPreferenceValue(BottomBarKey.self, alignment: .bottom) { bar in
+                        ZStack {
+                            if let bar {
+                                bar.view
+                                    .frame(maxWidth: 1000)
+                                    .padding(.horizontal, 36)
+                                    .padding(.bottom, 20)
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+                        }
+                        .animation(Motion.spring, value: bar != nil)
+                    }
+                    .id(model.page)
+                    .transition(.blurFade)
+                    .onChange(of: model.settingsScrollTarget) { _, target in
+                        guard let target else { return }
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(350))
+                            guard model.settingsScrollTarget == target else { return }
+                            withAnimation(Motion.page) { proxy.scrollTo(target, anchor: .top) }
+                            model.settingsScrollTarget = nil
                         }
                     }
-                    .animation(Motion.spring, value: bar != nil)
                 }
-                .id(model.page)
-                .transition(.blurFade)
             }
             .animation(Motion.page, value: model.page)
         }
@@ -42,17 +54,29 @@ struct RootView: View {
         .sheet(item: $model.session, onDismiss: model.sessionDismissed) { session in
             RunSheet(session: session)
         }
+        .onAppear { [weak model] in
+            guard let model else { return }
+            model.openPage = { [weak model] page in
+                guard let model else { return }
+                model.page = page
+                NSApp.activate(ignoringOtherApps: true)
+                if let window = NSApp.widmutWindow { window.makeKeyAndOrderFront(nil) }
+                else { openWindow(id: "main") }
+            }
+        }
     }
 
     @ViewBuilder private var content: some View {
         switch model.page {
         case .overview: OverviewPage(monitor: model.status)
+        case .recovery: SpaceRecoveryPage(monitor: model.status, clean: model.clean, map: model.diskMap, apps: model.apps)
         case .cleanup: CleanPage(scan: model.clean)
-        case .uninstall: UninstallPage(catalog: model.apps, leftovers: model.leftovers)
+        case .uninstall: UninstallPage(catalog: model.apps, packages: model.packages, leftovers: model.leftovers)
         case .optimize: OptimizePage(scan: model.optimize)
         case .storage: AnalyzePage(map: model.diskMap)
+        case .models: AIModelsPage(localAI: model.localAI)
         case .privacy: PrivacyPage(store: model.privacy)
-        case .activity: HistoryPage()
+        case .activity: HistoryPage(autoCleanup: model.autoCleanup)
         case .settings: SettingsPage()
         }
     }

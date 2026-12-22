@@ -35,8 +35,14 @@ final class MoleSession: ObservableObject, Identifiable {
     let id = UUID()
     let title: String
     let args: [String]
+    /// Defaults to the bundled Mole executable; set only for a deliberately supported native tool.
+    private let executablePath: String
     /// What the run should free, from the scan the user confirmed; drives the sheet's meter.
     let plan: Int64?
+    /// Read from the filesystem immediately before a real run, then once the child exits.
+    /// This is the Mac's observed available space, not an attribution of every byte to Widmut.
+    let availableBefore: Int64?
+    @Published private(set) var availableAfter: Int64?
     @Published private(set) var lines: [String] = []
     @Published private(set) var live = ""
     @Published private(set) var phase: Phase = .running
@@ -54,18 +60,21 @@ final class MoleSession: ObservableObject, Identifiable {
     /// False for a replayed transcript, which quitting cannot interrupt.
     private(set) var runsMole = true
 
-    init(title: String, args: [String], plan: Int64? = nil, responders: [Responder] = []) {
+    init(title: String, args: [String], plan: Int64? = nil, responders: [Responder] = [],
+         availableBefore: Int64? = nil, executableURL: URL? = nil) {
         self.title = title
         self.args = args
+        self.executablePath = executableURL?.path ?? Mole.executable
         self.plan = plan
         self.responders = responders
+        self.availableBefore = availableBefore
     }
 
     var isFinished: Bool { if case .finished = phase { return true }; return false }
     var exitCode: Int32? { if case .finished(let c) = phase { return c }; return nil }
 
     func start() {
-        let exe = Mole.executable
+        let exe = executablePath
         let argv: [UnsafeMutablePointer<CChar>?] = ([exe] + args).map { strdup($0) } + [nil]
         let envp: [UnsafeMutablePointer<CChar>?] = Mole.environment(tty: true).map { strdup("\($0)=\($1)") } + [nil]
         let home = strdup(FileManager.default.homeDirectoryForCurrentUser.path)
@@ -133,13 +142,21 @@ final class MoleSession: ObservableObject, Identifiable {
     func cancel() {
         guard pid > 0, !isFinished else { return }
         write("\u{1B}")
-        Mole.signalTree(pid, SIGINT)
+        signalSession(SIGINT)
         for (delay, sig) in [(1.5, SIGTERM), (4.0, SIGKILL)] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !self.isFinished else { return }
-                Mole.signalTree(self.pid, sig)
+                self.signalSession(sig)
             }
         }
+    }
+
+    /// `forkpty` gives Mole its own process group. Signal the group so a shell waiting on a
+    /// helper receives Stop too, then walk descendants as a fallback for helpers that detached.
+    private func signalSession(_ signal: Int32) {
+        guard pid > 0 else { return }
+        _ = kill(-pid, signal)
+        Mole.signalTree(pid, signal)
     }
 
     private func write(_ text: String) {
@@ -189,6 +206,15 @@ final class MoleSession: ObservableObject, Identifiable {
                 if !self.pending.isEmpty { self.commit(self.pending); self.pending = "" }
                 self.idleTask?.cancel()
                 self.live = ""
+                if self.availableBefore != nil {
+                    self.availableAfter = DiskCapacity.available()
+                    // Give APFS and the filesystem counters a moment to settle after a large cleanup.
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
+                        guard let self, self.availableBefore != nil,
+                              case .finished = self.phase else { return }
+                        self.availableAfter = DiskCapacity.available()
+                    }
+                }
                 self.phase = .finished(code)
             }
         }

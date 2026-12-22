@@ -569,14 +569,10 @@ enum AppleIntelligence {
 struct PrivacyPage: View {
     @ObservedObject var store: PrivacyStore
     @ViewState private var confirm: ConfirmAction?
-    @ViewState private var models: Int64?
-    @ViewState private var actionMessage: String?
-    @ViewState private var isPurging = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             hero
-            appleIntelligence
 
             if let error = store.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
@@ -610,10 +606,7 @@ struct PrivacyPage: View {
             }
         }
         .confirmation($confirm)
-        .task {
-            store.refresh()
-            if models == nil { models = await Task.detached { AppleIntelligence.modelBytes() }.value }
-        }
+        .task { store.refresh() }
     }
 
     private var hero: some View {
@@ -640,91 +633,6 @@ struct PrivacyPage: View {
 
     /// Settings this Mac has; the count the hero figure is measured against.
     private var total: Int { PrivacyCatalog.all.filter(\.supported).count }
-
-    private var appleIntelligence: some View {
-        GlowCard(glow: .ember, style: .rim, padding: 22) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 18) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "brain.head.profile").font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(Glow.ember.color)
-                            Text("Remove Mac AI (Apple Intelligence)").cardTitle()
-                            if let models {
-                                Tag(text: models == 0 ? "No models" : "\(models.bytesText) of AI models", color: Glow.ember.color)
-                                    .help("The on-device models Apple Intelligence downloaded to this Mac")
-                            } else {
-                                Tag(text: "Scanning AI models…", color: Theme.tertiaryText)
-                            }
-                        }
-                        Text(models == 0
-                             ? "No on-device models currently downloaded on this Mac."
-                             : "Purge downloaded Apple Intelligence foundation models, Siri understanding, and visual assets (up to 10+ GB), or install a profile to block automatic redownloads.")
-                            .caption().frame(maxWidth: 640, alignment: .leading)
-                    }
-                    Spacer(minLength: 8)
-                    HStack(spacing: 8) {
-                        Button(isPurging ? "Purging…" : "Purge Models") {
-                            askToPurgeModels()
-                        }
-                        .buttonStyle(.pillDanger)
-                        .disabled(isPurging)
-
-                        Button("Disable Profile") {
-                            createDisableProfile()
-                        }
-                        .buttonStyle(.pillSecondary)
-                        .help("Creates and opens a configuration profile that disables Apple Intelligence and prevents models from redownloading.")
-
-                        Button("Settings") { NSWorkspace.shared.open(AppleIntelligence.settingsURL) }
-                            .buttonStyle(.pillSecondary)
-                    }
-                }
-
-                if let actionMessage {
-                    HStack(spacing: 6) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 12)).foregroundStyle(Theme.accent)
-                        Text(actionMessage).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.accent)
-                    }
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func askToPurgeModels() {
-        let sizeText = models.map { "\($0.bytesText) of " } ?? ""
-        confirm = .init(
-            title: "Purge Apple Intelligence Models?",
-            message: "This will call Apple's Unified Asset Framework service to purge \(sizeText)on-device models (foundation, visual, and clean up models) to free up your disk space.",
-            button: "Purge Models"
-        ) {
-            isPurging = true
-            AppleIntelligence.purgeModels { result in
-                isPurging = false
-                switch result {
-                case .success:
-                    actionMessage = "Purge request sent to Apple Asset Service. Free space will update shortly."
-                    Task {
-                        try? await Task.sleep(nanoseconds: 2_000_000_000)
-                        models = await Task.detached { AppleIntelligence.modelBytes() }.value
-                    }
-                case .failure(let error):
-                    actionMessage = "Purge error: \(error.localizedDescription)"
-                }
-            }
-        }
-    }
-
-    private func createDisableProfile() {
-        do {
-            _ = try AppleIntelligence.generateDisableProfile()
-            actionMessage = "Profile saved to Downloads/Widmut-Disable-Apple-Intelligence.mobileconfig and opened."
-            NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads/Widmut-Disable-Apple-Intelligence.mobileconfig"))
-        } catch {
-            actionMessage = "Failed to create profile: \(error.localizedDescription)"
-        }
-    }
 
     private func row(_ setting: PrivacySetting) -> some View {
         let on = store.applied.contains(setting.id)

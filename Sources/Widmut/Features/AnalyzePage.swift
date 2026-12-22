@@ -70,7 +70,7 @@ final class DiskMap: ObservableObject {
     private var run = 0
     private var measured: [String: (result: AnalyzeResult, at: Date)] = [:]
     private static let wholeMacKey = "analyze --json"
-    private var lastAttempt: Date?
+    private var lastAttempt: Date? { ResultCache.lastAttempt(Self.wholeMacKey) }
 
     var current: String? { trail.last }
 
@@ -112,11 +112,8 @@ final class DiskMap: ObservableObject {
     /// a second one); deeper in a folder it waits for the next return to the app.
     func refreshIfStale() async {
         guard task == nil, trail.isEmpty, ResultCache.isStale(measured[""]?.at), ResultCache.isStale(lastAttempt) else { return }
-        let started = Date()
         reload()
         await task?.value
-        // Navigating away cancels it; then it is tried again on the next return to the app.
-        if error != nil || !ResultCache.isStale(measured[""]?.at) { lastAttempt = started }
     }
 
     /// Everything measured is out of date after something was trashed; the current folder is measured again.
@@ -133,6 +130,7 @@ final class DiskMap: ObservableObject {
         let current = run
         let key = self.current ?? ""
         let args = ["analyze", "--json"] + (self.current.map { [$0] } ?? [])
+        if key.isEmpty { ResultCache.noteAttempt(Self.wholeMacKey) }
         loading = true
         error = nil
         startedAt = Date()
@@ -199,7 +197,7 @@ enum TrashPolicy {
         let homeURL = URL(fileURLWithPath: expHome).standardizedFileURL
         // Directly inside the mapped folder (Mole lists its children), and inside the home folder.
         guard item.deletingLastPathComponent().path == folder.path,
-              item.path.hasPrefix(homeURL.path + "/") else { return false }
+              item.path.hasPrefix(homeURL.path + "/"), staysInsideHome(item, home: homeURL) else { return false }
         let inHome = Array(item.pathComponents.dropFirst(homeURL.pathComponents.count))
         // Top-level home folders (Documents, Downloads, Projects…) hold everything else.
         guard inHome.count >= 2, inHome.allSatisfy({ !never.contains($0) }) else { return false }
@@ -211,21 +209,31 @@ enum TrashPolicy {
         return !toolFolders.contains(inHome[0]) || inHome.count >= 3
     }
 
-    /// Checks if a safe insight cache, simulator, or leftover folder can be moved to Trash.
+    /// Checks if a known cache, simulator, or leftover folder can be moved to Trash.
     static func allowsInsight(_ path: String, home: String) -> Bool {
         let expanded = (path as NSString).expandingTildeInPath
         let item = URL(fileURLWithPath: expanded).standardizedFileURL
         let homeURL = URL(fileURLWithPath: home).standardizedFileURL
         guard item.path.hasPrefix(homeURL.path + "/") else { return false }
-        if item.path == homeURL.path || item.path == homeURL.appendingPathComponent("Downloads").path { return false }
+        guard item.path != homeURL.path, staysInsideHome(item, home: homeURL) else { return false }
         let inHome = Array(item.pathComponents.dropFirst(homeURL.pathComponents.count))
         guard inHome.count >= 2, inHome.allSatisfy({ !never.contains($0) }) else { return false }
         if inHome[0] == "Library" {
             if inHome.count >= 2 && inHome[1] == "Application Support",
                inHome.dropFirst(2).contains(where: { appSupportNever.contains($0) || $0.hasPrefix("com.apple.") }) { return false }
-            return inHome.count >= 2 && libraryAllowed.contains(inHome[1])
+            return inHome.count >= 3 && libraryAllowed.contains(inHome[1])
         }
-        return true
+        // Dot folders often hold live configuration. Only nested cache/tool data is eligible;
+        // ordinary user folders such as Downloads, Documents, Desktop, and Projects stay out.
+        return toolFolders.contains(inHome[0]) && inHome.count >= 3
+    }
+
+    /// A lexically safe path can still escape through a symlinked parent (for example,
+    /// ~/Library/Caches pointing at another volume). Check both spellings before offering it.
+    private static func staysInsideHome(_ item: URL, home: URL) -> Bool {
+        let resolvedHome = home.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedItem = item.resolvingSymlinksInPath().standardizedFileURL.path
+        return resolvedItem.hasPrefix(resolvedHome + "/")
     }
 }
 
@@ -238,10 +246,12 @@ struct MapTile: Identifiable {
 }
 
 struct AnalyzePage: View {
+    @EnvironmentObject private var model: AppModel
     @ObservedObject var map: DiskMap
     @ViewState private var confirm: ConfirmAction?
     @ViewState private var hovered: String?
     @ViewState private var trashError: String?
+    @ViewState private var trashMessage: String?
     @ViewState private var selectedPaths: Set<String> = []
 
     private let places: [(String, String?)] = [
@@ -298,6 +308,11 @@ struct AnalyzePage: View {
                     .font(.system(size: 12.5)).foregroundStyle(Theme.danger)
                     .transition(.blurFade)
             }
+            if let trashMessage {
+                Label(trashMessage, systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 12.5)).foregroundStyle(Theme.accent)
+                    .transition(.blurFade)
+            }
 
             if isOverview, !map.loading || map.remeasuring, map.error == nil {
                 overview.opacity(map.remeasuring ? 0.5 : 1).animation(Motion.quick, value: map.remeasuring)
@@ -328,9 +343,14 @@ struct AnalyzePage: View {
                             .transition(.opacity)
                         } else if let error = map.error {
                             EmptyState(symbol: "exclamationmark.triangle", text: "Widmut could not map \(currentName)", detail: error,
-                                       actionTitle: "Try again", action: map.reload)
+                                       actionTitle: "Try again", action: map.reload, glow: .blue)
                         } else if entries.isEmpty {
-                            EmptyState(symbol: "square.grid.3x3", text: map.result == nil ? "Pick a place above to map it." : "This folder is empty.")
+                            let hasResult = map.result != nil
+                            EmptyState(symbol: "square.grid.3x3",
+                                       text: hasResult ? "This folder looks empty" : "Let's see what's using space",
+                                       detail: hasResult ? "Choose another location to keep exploring." : "Start with a fresh map of this Mac.",
+                                       actionTitle: hasResult ? "Choose a folder" : "Scan this Mac",
+                                       action: hasResult ? choose : map.reload, glow: .blue)
                         }
                     }
                     .animation(Motion.quick, value: map.loading)
@@ -342,9 +362,13 @@ struct AnalyzePage: View {
         }
         .bottomBar(!selectedPaths.isEmpty) { selectionActionBar }
         .confirmation($confirm)
-        .onAppear { if map.result == nil, !map.loading, map.error == nil { map.show() } }
+        .onAppear {
+            if map.result == nil, !map.loading, map.error == nil { map.show() }
+            Task { await map.refreshIfStale() }
+        }
         .onChange(of: map.trail) {
             trashError = nil
+            trashMessage = nil
             selectedPaths.removeAll()
         }
     }
@@ -361,11 +385,7 @@ struct AnalyzePage: View {
         let placesList = entries.filter { !$0.isInsight }
         let insights = entries.filter(\.isInsight)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let cleanableInsights = insights.filter {
-            $0.size > 0 &&
-            (TrashPolicy.allowsInsight($0.path, home: home) || $0.cleanable == true) &&
-            !$0.name.contains("Old Downloads")
-        }
+        let cleanableInsights = SpaceRecoveryReview.cleanableInsights(in: map.result, home: home)
         let totalCleanable = cleanableInsights.map(\.size).reduce(0, +)
 
         return VStack(alignment: .leading, spacing: 18) {
@@ -405,24 +425,24 @@ struct AnalyzePage: View {
                                 HStack(spacing: 8) {
                                     Text("Worth a look").cardTitle()
                                     if totalCleanable > 0 {
-                                        Tag(text: "\(totalCleanable.bytesText) cleanable", color: Theme.accent)
+                                        Tag(text: "\(totalCleanable.bytesText) to review", color: Theme.accent)
                                     }
                                 }
-                                Text("Safe caches, simulators, and developer leftovers you can clean directly to reclaim space.")
+                                Text("Review caches, simulators, and developer leftovers. Items you choose go to the Trash.")
                                     .font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
                             }
                             Spacer()
                             if totalCleanable > 0 {
                                 Button {
                                     confirm = .init(
-                                        title: "Clean all safe items?",
-                                        message: "This will move \(totalCleanable.bytesText) of safe caches and logs to the Trash. You can recover them from the Trash anytime.",
-                                        button: "Clean All (\(totalCleanable.bytesText))"
+                                        title: "Move these items to the Trash?",
+                                        message: "\(totalCleanable.bytesText) will move to the Trash. Space becomes available after you empty it; you can restore the items before then.",
+                                        button: "Move to Trash (\(totalCleanable.bytesText))"
                                     ) {
                                         cleanAllInsights(cleanableInsights)
                                     }
                                 } label: {
-                                    Label("Clean All (\(totalCleanable.bytesText))", systemImage: "sparkles")
+                                    Label("Move to Trash (\(totalCleanable.bytesText))", systemImage: "trash")
                                 }
                                 .buttonStyle(.pill)
                             }
@@ -436,6 +456,8 @@ struct AnalyzePage: View {
                     }
                 }
             }
+
+            ContainerStorageCard(store: model.developerStorage)
         }
         .transition(.blurFade)
     }
@@ -445,9 +467,8 @@ struct AnalyzePage: View {
         // Expand tilde so FileManager.fileExists works correctly
         let expandedPath = (entry.path as NSString).expandingTildeInPath
         let pathExists = FileManager.default.fileExists(atPath: expandedPath)
-        let canTrash = !isOldDownloads && TrashPolicy.allowsInsight(expandedPath, home: home) && (pathExists || entry.size > 0)
-        // Icon: sparkles for backend-confirmed safe, trash.circle for policy-safe, clock for downloads
-        let icon = isOldDownloads ? "folder.badge.clock" : ((entry.cleanable == true || canTrash) ? "sparkles" : "eye")
+        let canTrash = !isOldDownloads && TrashPolicy.allowsInsight(expandedPath, home: home) && pathExists
+        let icon = isOldDownloads ? "folder.badge.clock" : (canTrash ? "sparkles" : "eye")
 
         return HStack(spacing: 12) {
             Image(systemName: icon)
@@ -459,9 +480,7 @@ struct AnalyzePage: View {
                 HStack(spacing: 6) {
                     Text(entry.name).font(.system(size: 13, weight: .semibold))
                     if canTrash {
-                        Tag(text: "Can clean", color: Theme.accent)
-                    } else if entry.cleanable == true {
-                        Tag(text: "Safe to clean", color: Theme.accent)
+                        Tag(text: "Reviewable", color: Theme.accent)
                     }
                 }
                 Text((entry.path as NSString).abbreviatingWithTildeInPath)
@@ -486,24 +505,13 @@ struct AnalyzePage: View {
                     }
                     .buttonStyle(PillButtonStyle(kind: .secondary, compact: true))
                 } else if canTrash {
-                    Button("Clean") {
+                    Button("Move to Trash") {
                         confirm = .init(
-                            title: "Clean \(entry.name)?",
-                            message: "This will move \(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath) to the Trash. You can restore it from the Trash anytime.",
-                            button: "Clean Now"
+                            title: "Move \(entry.name) to the Trash?",
+                            message: "\(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath). Space becomes available after you empty the Trash; you can restore it before then.",
+                            button: "Move to Trash"
                         ) {
-                            trashPath(expandedPath, name: entry.name)
-                        }
-                    }
-                    .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
-                } else if entry.cleanable == true {
-                    Button("Clean") {
-                        confirm = .init(
-                            title: "Clean \(entry.name)?",
-                            message: "This will move \(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath) to the Trash.",
-                            button: "Clean Now"
-                        ) {
-                            trashPath(expandedPath, name: entry.name)
+                            trashPath(expandedPath, name: entry.name, isInsight: true)
                         }
                     }
                     .buttonStyle(PillButtonStyle(kind: .primary, compact: true))
@@ -700,7 +708,7 @@ struct AnalyzePage: View {
                     CircleIconButton(symbol: "trash", help: "Move to Trash") {
                         confirm = .init(
                             title: "Move \(entry.name) to the Trash?",
-                            message: "\(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath). You can restore it from the Trash.",
+                            message: "\(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath). Space becomes available after you empty the Trash; you can restore it before then.",
                             button: "Move to Trash"
                         ) {
                             trashPath(entry.path, name: entry.name)
@@ -741,11 +749,19 @@ struct AnalyzePage: View {
             Button("Move to Trash (\(totalSelectedBytes.bytesText))") {
                 confirm = .init(
                     title: "Move \(selectedPaths.count) item\(selectedPaths.count == 1 ? "" : "s") to the Trash?",
-                    message: "\(totalSelectedBytes.bytesText) total. You can restore them from the Trash anytime.",
+                    message: "\(totalSelectedBytes.bytesText) total. Space becomes available after you empty the Trash; you can restore items before then.",
                     button: "Move to Trash"
                 ) {
-                    let paths = Array(selectedPaths).map { ($0 as NSString).expandingTildeInPath }
+                    let home = FileManager.default.homeDirectoryForCurrentUser.path
+                    let originalSelectionCount = selectedPaths.count
+                    let paths = selectedEntries.compactMap { entry -> String? in
+                        guard TrashPolicy.allows(entry.path, inside: map.current, home: home),
+                              FileManager.default.fileExists(atPath: (entry.path as NSString).expandingTildeInPath) else { return nil }
+                        return (entry.path as NSString).expandingTildeInPath
+                    }
+                    let freeBefore = DiskCapacity.available()
                     let failed = Trash.move(paths)
+                    let moved = paths.count - failed.count
                     selectedPaths.removeAll()
                     if !failed.isEmpty {
                         withAnimation(Motion.quick) {
@@ -754,6 +770,11 @@ struct AnalyzePage: View {
                     } else {
                         trashError = nil
                     }
+                    let refused = originalSelectionCount - paths.count
+                    if refused > 0 {
+                        trashError = "\(refused) item(s) changed or are no longer eligible, so Widmut left them alone."
+                    }
+                    trashMessage = moved > 0 ? "Moved \(moved) item\(moved == 1 ? "" : "s") to the Trash. \(actualSpaceChange(since: freeBefore)) Empty Trash to reclaim their space; you can restore them before then." : nil
                     map.forgetAndReload()
                 }
             }
@@ -762,10 +783,17 @@ struct AnalyzePage: View {
     }
 
     private func cleanAllInsights(_ list: [AnalyzeResult.Entry]) {
-        let paths = list.map { ($0.path as NSString).expandingTildeInPath }
-            .filter { FileManager.default.fileExists(atPath: $0) || true }
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let paths = list.compactMap { entry -> String? in
+            let path = (entry.path as NSString).expandingTildeInPath
+            guard !entry.name.contains("Old Downloads"), TrashPolicy.allowsInsight(path, home: home),
+                  FileManager.default.fileExists(atPath: path) else { return nil }
+            return path
+        }
         guard !paths.isEmpty else { return }
+        let freeBefore = DiskCapacity.available()
         let failed = Trash.move(paths)
+        let moved = paths.count - failed.count
         if !failed.isEmpty {
             withAnimation(Motion.quick) {
                 trashError = "\(failed.count) item(s) could not be moved to the Trash."
@@ -773,22 +801,43 @@ struct AnalyzePage: View {
         } else {
             trashError = nil
         }
+        trashMessage = moved > 0 ? "Moved \(moved) item\(moved == 1 ? "" : "s") to the Trash. \(actualSpaceChange(since: freeBefore)) Empty Trash to reclaim their space; you can restore them before then." : nil
         map.forgetAndReload()
     }
 
-    private func trashPath(_ path: String, name: String) {
+    private func trashPath(_ path: String, name: String, isInsight: Bool = false) {
         let expPath = (path as NSString).expandingTildeInPath
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let allowed = isInsight ? TrashPolicy.allowsInsight(expPath, home: home)
+                                : TrashPolicy.allows(expPath, inside: map.current, home: home)
+        guard allowed, FileManager.default.fileExists(atPath: expPath) else {
+            trashMessage = nil
+            trashError = "\(name) changed or is no longer eligible, so Widmut left it alone."
+            return
+        }
+        let freeBefore = DiskCapacity.available()
         let failed = Trash.move([expPath])
         if failed.isEmpty {
             trashError = nil
+            trashMessage = "Moved \(name) to the Trash. \(actualSpaceChange(since: freeBefore)) Empty Trash to reclaim its space; you can restore it before then."
             selectedPaths.remove(path)
             selectedPaths.remove(expPath)
             map.forgetAndReload()
         } else {
+            trashMessage = nil
             withAnimation(Motion.quick) {
                 trashError = "\(name) could not be moved to the Trash. It may belong to macOS or another process."
             }
         }
+    }
+
+    private func actualSpaceChange(since before: Int64?) -> String {
+        guard let before, let after = DiskCapacity.available() else { return "" }
+        let change = after - before
+        if change == 0 { return "Mac free space is unchanged so far." }
+        let direction = change > 0 ? "rose by" : "fell by"
+        let amount = abs(change).bytesText
+        return "Mac free space \(direction) \(amount) during this action. "
     }
 
     @ViewBuilder private func menu(for entry: AnalyzeResult.Entry) -> some View {
@@ -807,9 +856,9 @@ struct AnalyzePage: View {
             Divider()
             Button("Move to Trash…", role: .destructive) {
                 confirm = .init(title: "Move \(entry.name) to the Trash?",
-                                message: "\(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath). You can restore it from the Trash.",
+                                message: "\(entry.size.bytesText) at \((entry.path as NSString).abbreviatingWithTildeInPath). Space becomes available after you empty the Trash; you can restore it before then.",
                                 button: "Move to Trash") {
-                    trashPath(entry.path, name: entry.name)
+                    trashPath(entry.path, name: entry.name, isInsight: isOverview && entry.isInsight)
                 }
             }
         }

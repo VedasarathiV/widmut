@@ -71,6 +71,13 @@ struct BehaviourTests {
         #expect(Scan<SectionReport>.describe("→ Arc Service Worker, would clean 40.1MB, 0 protected") == "Arc Service Worker")
     }
 
+    @Test func liveReportParsingSlowsItsRefreshAsOutputGrows() {
+        #expect(LiveReportThrottle.interval(bufferBytes: 0) == 0.35)
+        #expect(LiveReportThrottle.interval(bufferBytes: 512 * 1_024) == 0.75)
+        #expect(LiveReportThrottle.interval(bufferBytes: 2 * 1_024 * 1_024) == 1.5)
+        #expect(LiveReportThrottle.interval(bufferBytes: -1) == 0.35)
+    }
+
     @Test func appSizeFromMole() throws {
         let json = #"[{"name":"Steam","bundle_id":"com.valvesoftware.steam","source":"App","uninstall_name":"Steam","path":"/Applications/Steam.app","size":"11.3MB"}]"#
         let apps = try JSONDecoder().decode([InstalledApp].self, from: Data(json.utf8))
@@ -105,6 +112,7 @@ struct BehaviourTests {
 
 /// Drives real Mole sessions in a pseudo-terminal, with harmless commands only.
 @MainActor
+@Suite(.serialized)
 struct SessionTests {
     private func waitUntil(_ session: MoleSession, seconds: Double, _ done: (MoleSession) -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
@@ -126,7 +134,9 @@ struct SessionTests {
         defer { for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig, SIG_DFL) } }
         let s = MoleSession(title: "Preview", args: ["uninstall", "--dry-run", "Steam"])
         s.start()
-        try? await Task.sleep(for: .seconds(1.5))
+        await waitUntil(s, seconds: 15) { !$0.lines.isEmpty || $0.isFinished }
+        #expect(!s.lines.isEmpty)
+        #expect(!s.isFinished)
         let stopped = Date()
         s.cancel()
         await waitUntil(s, seconds: 6) { $0.isFinished }
@@ -205,6 +215,36 @@ struct TrashPolicyTests {
         #expect(!TrashPolicy.allows("/Users/me/Downloads", inside: "/Users/me/Downloads", home: home))
         #expect(!TrashPolicy.allows("/Users/me/Downloads/a/b", inside: "/Users/me/Downloads", home: home))
         #expect(!TrashPolicy.allows("/Users/me/Downloads/../Documents/x", inside: "/Users/me/Downloads", home: home))
+    }
+
+    @Test func insightTrashPolicyOnlyAllowsKnownNestedCachesAndDeveloperData() {
+        #expect(TrashPolicy.allowsInsight(home + "/Library/Caches/OldApp", home: home))
+        #expect(TrashPolicy.allowsInsight(home + "/Library/Developer/Xcode/DerivedData", home: home))
+        #expect(TrashPolicy.allowsInsight(home + "/.cache/tool/cache", home: home))
+        #expect(TrashPolicy.allowsInsight(home + "/Library/Application Support/OldApp", home: home))
+
+        #expect(!TrashPolicy.allowsInsight(home + "/Library/Caches", home: home))
+        #expect(!TrashPolicy.allowsInsight(home + "/Library/Application Support", home: home))
+        #expect(!TrashPolicy.allowsInsight(home + "/Downloads/OldFolder", home: home))
+        #expect(!TrashPolicy.allowsInsight(home + "/Documents/OldFolder", home: home))
+        #expect(!TrashPolicy.allowsInsight(home + "/.config/tool", home: home))
+        #expect(!TrashPolicy.allowsInsight(home + "/Library/Application Support/com.apple.mail", home: home))
+    }
+
+    @Test func trashPoliciesRejectPathsEscapingHomeThroughSymlinks() throws {
+        let sandbox = FileManager.default.temporaryDirectory.appendingPathComponent("widmut-trash-symlink-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let homeURL = sandbox.appendingPathComponent("home", isDirectory: true)
+        let outside = sandbox.appendingPathComponent("outside", isDirectory: true)
+        let library = homeURL.appendingPathComponent("Library", isDirectory: true)
+        try FileManager.default.createDirectory(at: library, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside.appendingPathComponent("OldApp", isDirectory: true), withIntermediateDirectories: true)
+        let caches = library.appendingPathComponent("Caches", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: caches, withDestinationURL: outside)
+
+        let escapedInsight = caches.appendingPathComponent("OldApp", isDirectory: true).path
+        #expect(!TrashPolicy.allowsInsight(escapedInsight, home: homeURL.path))
+        #expect(!TrashPolicy.allows(escapedInsight, inside: caches.path, home: homeURL.path))
     }
 }
 

@@ -1,76 +1,41 @@
-# Widmut: agent instructions
+# Widmut: project instructions
 
-Widmut is a native SwiftUI macOS app that gives a premium GUI Mac cleaner. Repo: github.com/VedasarathiV/widmut, public, GPL-3.0.
-Everything about this project is written here or in this repository, never in other projects'
-folders or memories.
+Widmut is a native SwiftUI Mac maintenance and storage review app. It is GPL-3.0. Keep the app read-first, conservative, and clear about which bytes an action may affect.
 
-## Shape
-- `Sources/Wildmutt/Engine`: how Mole is run. `Mole.swift` (pipes: JSON and dry-run text, process
-  tracking), `MoleSession.swift` (pseudo-terminal for real actions: Mole keeps its prompts, sudo and
-  safety checks; the app answers prompts natively), `Reports.swift` (parsers), `TerminalText.swift`.
-- `Sources/Wildmutt/Design`: the design system (glow cards, dot-matrix numerals, gauges, motion).
-- `Sources/Wildmutt/Features`: one file per page; long-lived scans and stores live in `AppModel`.
-  `PrivacyPage.swift` is the one page that does not go through Mole: it writes per-user preferences
-  through `CFPreferences` and keeps the value each one replaced in its own undo journal.
-- `Vendor/engine`: the bundled engine (`VERSION` file). Do not edit it; update it as a whole.
-- `scripts/bundle.sh` builds `build/Wildmutt.app` (release binary + Mole + icon, ad-hoc signed).
+## Project shape
 
-## Build rules
-- Xcode Command Line Tools only, no Xcode: `swift build`, `swift test`, `scripts/bundle.sh`.
-- The `@State` macro plugin ships only with Xcode, so use `@ViewState` (a typealias for
-  `SwiftUI.State`) everywhere. Tests use Swift Testing (`import Testing`), not XCTest.
-- No new package dependencies without a recorded reason.
+* `Sources/Widmut/Engine` starts Mole and parses its reports. `Sources/Widmut/Features` contains the screens and feature stores; shared state lives in `AppModel`.
+* `Sources/UAF` is the small Objective-C bridge used by the app.
+* `Vendor/engine` is the bundled Mole engine. Do not edit it in place; update it as a complete upstream version and retain its license.
+* The package targets macOS 15+. Release builds contain arm64 and x86_64 slices. Apple Intelligence explanations are optional and available only on supported macOS 26+ systems.
 
-## Safety (this runs on the owner's real Mac)
-- Agents never run a real Mole action while testing: no `clean`, `uninstall`, `purge`, `slim`,
-  `optimize`, `installer` without `--dry-run`, no `touchid enable/disable`, `remove`, `update`.
-- In the running app, never press Clean now, Optimize, Uninstall, Remove selected, Move to Trash,
-  Touch ID Turn on/off or Remove…, and never confirm a Mole prompt.
-- Never write the owner's Mole config and state (`~/.config/mole`, `~/.cache/mole`,
-  `~/Library/Logs/mole`); tests use a temporary directory.
-- The Privacy page changes the owner's real macOS preferences. Never press Apply, Undo or Undo
-  everything while testing, and never let a test write to `~/Library/Application Support/Wildmutt/
-  privacy-journal.json`: `PrivacyStore(folder:)` exists so tests take a temporary folder.
-- Quit Wildmutt after testing and make sure no `Wildmutt.app/Contents/Resources/mole` process remains.
+## Build and tests
 
-## Screenshots for reviews
-`build/Wildmutt.app/Contents/MacOS/Wildmutt -startPage <page> -snapshot <file.png> [-snapshotDelay 12]
-[-snapshotSize 1080x700]` draws the window offscreen and quits; it works while the screen is locked.
-Pages: overview, cleanup, uninstall, optimize, storage, privacy, activity, settings.
-`swift test` must run outside the sandbox; after a sandboxed run, `rm -rf .build` first. Since the
-macOS 27.2 Command Line Tools the Testing macro plugin is not found by default: run
-`swift test -Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib/swift/host/plugins/testing`.
+* Use Swift Package Manager: `swift build`, `swift test --no-parallel`, and `scripts/bundle.sh`. Do not add dependencies without recording why.
+* Tests use Swift Testing (`import Testing`), not XCTest. Keep `@ViewState` for SwiftUI state; the current toolchain’s `@State` macro plugin is unavailable in this project setup.
+* `scripts/bundle.sh` creates an ad hoc signed local `build/Widmut.app`. `scripts/release.sh` creates and notarizes distribution assets when valid credentials are configured; it does not publish them.
+* CI is in `.github/workflows/ci.yml`. `scripts/release-check.sh` checks app metadata, required bundled components, signature, and universal architecture.
 
-## Design bar
-Dark, premium, few large elements: squircle cards lit by one hue (rim or inner glow), dot-matrix
-numerals, dotted meters, capsule buttons, white circular icon buttons; smooth, purposeful motion that
-honours Reduce Motion. The palette is Wildmutt's: the alien's coat runs coral to rust, its fur is
-cream, and Omnitrix green marks what is done. The app icon is drawn by `scripts/make-icon.swift` from the owner's `Wildmutt.jpeg`
-(the checkerboard it was saved on is keyed out, composited into the squircle); the menu bar takes that same
-icon and cuts the squircle away in `Tray.swift`, so it shows him in colour without a tile. Reviews of UI, UX, visuals and motion are done by a Claude `"opus"` critic with
-screenshots of every page and the diff, never by Codex (no design taste); Codex only reviews
-engine/backend code.
+## Safety
+
+* Never run real destructive Mole actions while testing: no clean, uninstall, purge, slim, optimize, installer, Touch ID changes, remove, or update. Use dry-run or read-only commands only.
+* In the running app, do not activate destructive controls or confirm a Mole prompt. Do not remove user files, applications, models, containers, or images during testing.
+* Do not write the owner’s Mole config/state (`~/.config/mole`, `~/.cache/mole`, `~/Library/Logs/mole`). Tests should use temporary directories.
+* The Privacy screen changes real per-user macOS preferences. Do not press Apply or Undo in the owner’s app. Tests must use `PrivacyStore(folder:)` with a temporary folder and must not write `~/Library/Application Support/Widmut/privacy-journal.json`.
+* Quit Widmut after app testing and check that no Widmut-started engine process was left running.
+
+## Screenshots and visual checks
+
+`build/Widmut.app/Contents/MacOS/Widmut -startPage <page> -snapshot <file.png> [-snapshotDelay 12] [-snapshotSize 1080x700]` draws the selected page and quits. Available page names include `overview`, `cleanup`, `uninstall`, `optimize`, `storage`, `models`, `privacy`, `activity`, and `settings`.
+
+Review all affected states at normal and narrow window sizes. Respect Reduce Motion and verify that no repeated animation continuously redraws a large background or raises idle CPU. Do not claim a visual check unless a screenshot was inspected.
 
 ## Releases
-GitHub releases carry `Wildmutt.dmg` (`scripts/dmg.sh`), `Wildmutt.zip`
-(`ditto -c -k --keepParent build/Wildmutt.app`) and `appcast.xml` (`scripts/appcast.sh`). Bump
-`VERSION`, build, test, zip, run `scripts/appcast.sh`, then `gh release create v<version>` with all
-three. Every installed Wildmutt reads `releases/latest/download/appcast.xml` (Sparkle 2, a binary
-target in Package.swift; the package itself clones Sparkle's whole history) and updates itself on
-quit, so a release without `appcast.xml` stalls every user on the old version. The update zip is
-signed with the EdDSA key in the owner's login Keychain (`generate_keys`, public key in
-`scripts/bundle.sh`); lose it and updates stop: keep an export (`generate_keys -x <file>`) off this
-Mac. Test an update end to end with a copy that has another bundle id and a local http appcast
-(`NSAllowsLocalNetworking`), never with the owner's own defaults.
-`scripts/demo-video.sh` records the full tour (`build/demo.mp4`, a release asset, plus
-`build/demo-raw.mov`): the `-tour` walk, screen-recorded with `screencapture -v` (`cacheDisplay`
-misses SwiftUI transitions); the window must stay uncovered ~45 s. `promo/` is the 17 s HyperFrames
-edit of that raw take: copy it to `promo/assets/screen.mov`, check the cut times in `index.html`, then
-`npx hyperframes@0.8.214 render promo -o build/promo.mp4` (and `-c gif.html` for the README GIF,
-`docs/demo.gif`: 880 px, 10 fps, Bayer dither, about 6 MB so it loads fast).
+
+Set `WIDMUT_SIGNING_IDENTITY` to a Developer ID Application identity and `WIDMUT_NOTARY_PROFILE` to a `notarytool` Keychain profile, then run `scripts/release.sh`. The script produces `Widmut.dmg`, `Widmut.zip`, and `appcast.xml`; it does not create a GitHub release. Publish all three together under tag `v<contents of VERSION>`.
+
+Sparkle’s EdDSA private key must be available in the login Keychain for `scripts/appcast.sh`. Keep a secure offline backup of the private key; never commit or print it. The public key is embedded by `scripts/bundle.sh`. Every published update needs the exact matching ZIP and appcast entry.
 
 ## Performance
-Nothing may animate forever behind the content: a repeating animation inside a large layer makes
-SwiftUI redraw that layer every frame (v0.2.0 idled at 20–40% CPU from a drifting background).
-Check idle CPU with `top -pid` after visual changes. Scan results live in `ResultCache`
-(`~/Library/Caches/uz.khan.wildmutt`); pages never re-scan on appear.
+
+Long-running scans belong to the app model, not to a screen’s view task. Reuse cached results when they are fresh, and keep scan parsing off the main thread where practical. Avoid animations that redraw large areas continuously.

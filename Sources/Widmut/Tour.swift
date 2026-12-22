@@ -8,6 +8,7 @@ import SwiftUI
 enum Tour {
     private static let steps: [(seconds: Double, step: @MainActor (AppModel) -> Void)] = [
         (3.5, { $0.page = .overview }),
+        (3, { $0.page = .recovery }),
         (3.5, { $0.page = .cleanup }),
         (3, { $0.page = .uninstall }),
         (3, { _ in UserDefaults.standard.set(true, forKey: "uninstall.showLeftovers") }),

@@ -43,7 +43,20 @@ struct SettingsPage: View {
     @ViewState private var touchID: Bool? = SettingsPage.knownTouchID
     @AppStorage(RemovalWatcher.enabledKey) private var offerLeftovers = true
     @AppStorage("showInMenuBar") private var showInMenuBar = true
+    @AppStorage(StorageAlertMonitor.enabledKey) private var lowStorageAlerts = false
+    @AppStorage(StorageAlertMonitor.thresholdKey) private var lowStorageThreshold = 20.0
+    @AppStorage(AutoCleanupScheduler.enabledKey) private var scheduledCleanup = false
+    @AppStorage(AutoCleanupScheduler.triggerKey) private var scheduledCleanupTrigger = AutoCleanupTrigger.weekly.rawValue
+    @AppStorage(AutoCleanupScheduler.thresholdKey) private var scheduledCleanupThreshold = 20.0
+    @AppStorage(AutoCleanupScheduler.lastRunKey) private var scheduledCleanupLastRun = 0.0
+    @AppStorage(AutoCleanupScheduler.lastMessageKey) private var scheduledCleanupLastMessage = ""
     @ViewState private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @ViewState private var storageAlertMessage: String?
+    @ViewState private var autoCleanupMessage: String?
+    @ViewState private var selectedAutoCaches = Set<AutoCleanupCache>()
+    @ViewState private var autoCleanupConfirm: ConfirmAction?
+    @ViewState private var autoCleanupPreview: AutoCleanupPreviewSnapshot?
+    @ViewState private var previewingAutoCleanup = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -126,10 +139,243 @@ struct SettingsPage: View {
                     .fixedSize()
                 }
             }
+
+            GlowCard(glow: .blue, style: .plain, padding: 22) {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Label("Low storage alerts", systemImage: "externaldrive.badge.exclamationmark")
+                            .cardTitle()
+                        Text("Widmut checks available disk space every five minutes while it’s running. When it crosses your limit, you’ll get one notification with a shortcut to review Storage.")
+                            .caption().frame(maxWidth: 600, alignment: .leading)
+                        if let storageAlertMessage {
+                            Text(storageAlertMessage).font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.secondaryText).textSelection(.enabled)
+                        }
+                    }
+                    Spacer(minLength: 8)
+                    VStack(alignment: .trailing, spacing: 12) {
+                        Toggle("Enable low storage alerts", isOn: Binding(
+                            get: { lowStorageAlerts },
+                            set: { turnOn in
+                                if turnOn {
+                                    Task {
+                                        let granted = await model.storageAlerts.enable()
+                                        lowStorageAlerts = granted
+                                        storageAlertMessage = granted
+                                            ? "Alerts are on. You can change notification permission in System Settings → Notifications → Widmut."
+                                            : "Notification permission wasn’t granted. Check System Settings → Notifications → Widmut."
+                                    }
+                                } else {
+                                    model.storageAlerts.disable()
+                                    lowStorageAlerts = false
+                                    storageAlertMessage = "Alerts are off."
+                                }
+                            }
+                        ))
+                        .toggleStyle(.switch).controlSize(.small).fixedSize()
+                        Stepper("Notify below \(Int(lowStorageThreshold)) GB free", value: $lowStorageThreshold,
+                                in: 5...100, step: 5)
+                            .font(.system(size: 12)).disabled(!lowStorageAlerts)
+                    }
+                }
+            }
+            .onChange(of: lowStorageThreshold) { model.storageAlerts.thresholdChanged() }
+
+            autoCleanupCard
         }
+        .confirmation($autoCleanupConfirm)
         .task {
             whitelist = ConfigList.whitelist.read()
+            selectedAutoCaches = model.autoCleanup.selectedCaches
             await checkTouchID()
+        }
+    }
+
+    private var autoCleanupCard: some View {
+        GlowCard(glow: .magenta, style: .rim, padding: 22) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 18) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Scheduled safe cleanup", systemImage: "calendar.badge.clock").cardTitle()
+                        Text("Choose specific temporary cache folders for Widmut to remove automatically. Package downloads may need to be fetched again; Xcode builds and browser pages may take longer to load afterward.")
+                            .caption().frame(maxWidth: 700, alignment: .leading)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("Enable scheduled cleanup", isOn: Binding(
+                        get: { scheduledCleanup },
+                        set: { turnOn in
+                            if turnOn { askToEnableScheduledCleanup() }
+                            else {
+                                model.autoCleanup.disable()
+                                scheduledCleanup = false
+                                autoCleanupMessage = "Scheduled cleanup is off."
+                            }
+                        }
+                    ))
+                    .toggleStyle(.switch).controlSize(.small).fixedSize()
+                    .disabled(!scheduledCleanup && (selectedAutoCaches.isEmpty || !hasCurrentAutoCleanupPreview))
+                    .help(hasCurrentAutoCleanupPreview ? "Review the selected cache size before enabling automation" : "Preview the selected caches first")
+                }
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 16)], alignment: .leading, spacing: 10) {
+                    ForEach(AutoCleanupCache.allCases) { cache in
+                        Toggle(isOn: Binding(
+                            get: { selectedAutoCaches.contains(cache) },
+                            set: { selected in updateAutoCleanupSelection(cache, selected: selected) }
+                        )) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(cache.title).font(.system(size: 12.5, weight: .medium))
+                                Text(cache.detail).font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(Theme.tertiaryText).lineLimit(1).truncationMode(.middle)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                        .disabled(previewingAutoCleanup)
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        previewSelectedAutoCaches()
+                    } label: {
+                        Label(previewingAutoCleanup ? "Checking cache sizes…" : "Preview selected caches",
+                              systemImage: previewingAutoCleanup ? "hourglass" : "magnifyingglass")
+                    }
+                    .buttonStyle(.pillSecondary).disabled(selectedAutoCaches.isEmpty || previewingAutoCleanup)
+                    if let preview = autoCleanupPreview, preview.selected == selectedAutoCaches {
+                        Text("\(preview.totalBytes.bytesText) · \(preview.totalFiles.formatted()) files · checked \(preview.checkedAt.formatted(.relative(presentation: .named)))")
+                            .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                            .monospacedDigit().contentTransition(.numericText())
+                    }
+                    Spacer(minLength: 0)
+                }
+                if let preview = autoCleanupPreview, preview.selected == selectedAutoCaches {
+                    VStack(spacing: 0) {
+                        ForEach(preview.rows) { row in
+                            HStack(spacing: 10) {
+                                Image(systemName: "shippingbox").font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(Theme.tertiaryText).frame(width: 18)
+                                Text(row.cache.title).font(.system(size: 11.5, weight: .medium))
+                                Spacer()
+                                Text(row.folderCount == 0 ? "No cache folder found" : "\(row.fileCount.formatted()) files · \(row.bytes.bytesText)")
+                                    .font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.secondaryText)
+                                if !row.complete { Tag(text: "Partial estimate", color: .orange) }
+                            }
+                            .padding(.vertical, 7)
+                            .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .accessibilityElement(children: .contain)
+                }
+
+                HStack(spacing: 14) {
+                    Picker("Run", selection: $scheduledCleanupTrigger) {
+                        ForEach(AutoCleanupTrigger.allCases) { trigger in
+                            Text(trigger.title).tag(trigger.rawValue)
+                        }
+                    }
+                    .frame(width: 230)
+
+                    if scheduledCleanupTrigger == AutoCleanupTrigger.lowStorage.rawValue {
+                        Stepper("Below \(Int(scheduledCleanupThreshold)) GB free", value: $scheduledCleanupThreshold,
+                                in: 5...100, step: 5)
+                            .font(.system(size: 12)).fixedSize()
+                    }
+
+                    Spacer()
+                    Button("Run selected cleanup now") { askToRunScheduledCleanupNow() }
+                        .buttonStyle(.pillSecondary).disabled(!scheduledCleanup || selectedAutoCaches.isEmpty || !hasCurrentAutoCleanupPreview)
+                }
+
+                Text("Only the selected paths above are touched. Widmut checks for active related apps and open cache files, and skips a folder if it can’t verify it safely. Browser profiles, AI models, Trash, and project source folders are not included. Xcode build outputs will be regenerated when needed. Widmut must be running; enable Start Widmut at login to keep the schedule active.")
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.tertiaryText)
+
+                if !scheduledCleanupLastMessage.isEmpty {
+                    Label(scheduledCleanupLastMessage,
+                          systemImage: scheduledCleanupLastMessage.contains("could not") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                }
+                if scheduledCleanupLastRun > 0 {
+                    Text("Last run \(Date(timeIntervalSince1970: scheduledCleanupLastRun).formatted(.relative(presentation: .named)))")
+                        .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                }
+                if let autoCleanupMessage {
+                    Text(autoCleanupMessage).font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.secondaryText).textSelection(.enabled)
+                }
+            }
+        }
+        .id("settings.scheduledCleanup")
+    }
+
+    private var hasCurrentAutoCleanupPreview: Bool {
+        autoCleanupPreview?.selected == selectedAutoCaches && !selectedAutoCaches.isEmpty
+    }
+
+    private func updateAutoCleanupSelection(_ cache: AutoCleanupCache, selected: Bool) {
+        if selected { selectedAutoCaches.insert(cache) }
+        else { selectedAutoCaches.remove(cache) }
+        autoCleanupPreview = nil
+        model.autoCleanup.setSelectedCaches(selectedAutoCaches)
+        if scheduledCleanup {
+            model.autoCleanup.disable()
+            scheduledCleanup = false
+            autoCleanupMessage = "Cache selection changed. Preview the new selection and enable the schedule again."
+        }
+    }
+
+    private func previewSelectedAutoCaches() {
+        guard !selectedAutoCaches.isEmpty, !previewingAutoCleanup else { return }
+        let selected = selectedAutoCaches
+        previewingAutoCleanup = true
+        Task {
+            let preview = await model.autoCleanup.preview(selected)
+            if selected == selectedAutoCaches { autoCleanupPreview = preview }
+            previewingAutoCleanup = false
+        }
+    }
+
+    private func askToEnableScheduledCleanup() {
+        guard hasCurrentAutoCleanupPreview, let preview = autoCleanupPreview else {
+            autoCleanupMessage = "Preview the selected caches before enabling or running cleanup."
+            return
+        }
+        let names = AutoCleanupCache.allCases.filter(selectedAutoCaches.contains).map(\.title).joined(separator: ", ")
+        let trigger = AutoCleanupTrigger(rawValue: scheduledCleanupTrigger) ?? .weekly
+        let timing = trigger == .weekly ? "once a week" : "when free space drops below \(Int(scheduledCleanupThreshold)) GB"
+        autoCleanupConfirm = .init(
+            title: "Enable scheduled cleanup?",
+            message: "The current preview found about \(preview.totalBytes.bytesText) across \(preview.totalFiles.formatted()) files. Widmut will permanently remove the selected cache folders (\(names)) \(timing), including files added after this preview. Package downloads may need to be fetched again and Xcode build outputs will be regenerated. Widmut checks related apps and open cache files, then skips a folder if it can’t verify it safely. Notifications are required so Widmut can report each run.",
+            button: "Enable cleanup"
+        ) {
+            Task {
+                let enabled = await model.autoCleanup.enable()
+                scheduledCleanup = enabled
+                if enabled {
+                    autoCleanupMessage = scheduledCleanupTrigger == AutoCleanupTrigger.weekly.rawValue
+                        ? "Scheduled cleanup is on. The first weekly run is in seven days."
+                        : "Scheduled cleanup is on. If free space is already below your limit, it can run at the next check."
+                } else {
+                    autoCleanupMessage = "Widmut needs notification permission to enable scheduled cleanup."
+                }
+            }
+        }
+    }
+
+    private func askToRunScheduledCleanupNow() {
+        guard hasCurrentAutoCleanupPreview, let preview = autoCleanupPreview else {
+            autoCleanupMessage = "Preview the selected caches before running cleanup."
+            return
+        }
+        let names = AutoCleanupCache.allCases.filter(selectedAutoCaches.contains).map(\.title).joined(separator: ", ")
+        autoCleanupConfirm = .init(
+            title: "Clean selected cache folders now?",
+            message: "The preview found about \(preview.totalBytes.bytesText) across \(preview.totalFiles.formatted()) files. Widmut will permanently remove the selected cache folders (\(names)). Package downloads may need to be fetched again and Xcode build outputs will be regenerated. Widmut checks related apps and open cache files, then skips a folder if it can’t verify it safely.",
+            button: "Clean caches"
+        ) {
+            Task { await model.autoCleanup.checkNow(force: true) }
         }
     }
 

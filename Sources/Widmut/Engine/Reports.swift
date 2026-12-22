@@ -413,3 +413,19 @@ struct RunProgress: Equatable {
         return (at, of)
     }
 }
+
+enum SpaceChangeSummary {
+    static func text(cleanupTotal: Int64, before: Int64, after: Int64) -> String {
+        let change = after.subtractingReportingOverflow(before)
+        let delta = change.overflow ? (after >= before ? Int64.max : Int64.min) : change.partialValue
+        let prefix = cleanupTotal > 0 ? "Widmut cleanup total: \(cleanupTotal.bytesText). " : ""
+        if delta > 0 {
+            return prefix + "Mac free space rose by \(delta.bytesText) during this run."
+        }
+        if delta < 0 {
+            let amount = delta == Int64.min ? Int64.max : -delta
+            return prefix + "Mac free space fell by \(amount.bytesText) during this run; other disk activity can affect this reading."
+        }
+        return prefix + "Mac free space did not change in this reading."
+    }
+}

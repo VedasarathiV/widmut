@@ -1,17 +1,19 @@
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview, cleanup, uninstall, optimize, storage, privacy, activity, settings
+    case overview, recovery, cleanup, uninstall, optimize, storage, models, privacy, activity, settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .overview: "Overview"
+        case .recovery: "Free Up Space"
         case .cleanup: "Cleanup"
         case .uninstall: "Uninstaller"
         case .optimize: "Speed Up"
         case .storage: "Storage"
+        case .models: "AI Models"
         case .privacy: "Privacy"
         case .activity: "Activity"
         case .settings: "Settings"
@@ -21,10 +23,12 @@ enum Page: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .overview: "circle.hexagongrid"
+        case .recovery: "externaldrive.badge.plus"
         case .cleanup: "sparkles"
         case .uninstall: "trash"
         case .optimize: "bolt"
         case .storage: "square.grid.3x3.square"
+        case .models: "brain.head.profile"
         case .privacy: "hand.raised"
         case .activity: "clock.arrow.circlepath"
         case .settings: "slider.horizontal.3"
@@ -33,7 +37,8 @@ enum Page: String, CaseIterable, Identifiable {
 
     var glow: Glow {
         switch self {
-        case .overview, .activity: .violet
+        case .overview, .activity, .models: .violet
+        case .recovery: .blue
         case .cleanup: .magenta
         case .uninstall, .privacy: .ember
         case .optimize, .settings: .sage
@@ -44,11 +49,13 @@ enum Page: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .overview: "Live health of this Mac"
+        case .recovery: "A measured plan for making room"
         case .cleanup: "Caches, logs and leftovers of removed apps"
-        case .uninstall: "Remove apps with everything they left behind"
+        case .uninstall: "Uninstall apps and Homebrew packages; review leftover files"
         case .optimize: "Refresh system caches and services"
         case .storage: "See what takes the space and clean it up"
-        case .privacy: "Apple Intelligence, telemetry, and the settings macOS hides"
+        case .models: "Apple Intelligence, Ollama, and LM Studio storage and memory"
+        case .privacy: "See and undo settings Widmut can change"
         case .activity: "Everything Widmut changed, newest first"
         case .settings: "Protection rules, Touch ID, deleted apps"
         }
@@ -56,7 +63,8 @@ enum Page: String, CaseIterable, Identifiable {
 
     var shortcut: KeyEquivalent {
         let keys: [Page: Character] = [.overview: "1", .cleanup: "2", .uninstall: "3", .optimize: "4",
-                                       .storage: "5", .privacy: "6", .activity: "7", .settings: ","]
+                                       .storage: "5", .models: "6", .privacy: "7", .activity: "8",
+                                       .recovery: "9", .settings: ","]
         return KeyEquivalent(keys[self] ?? "1")
     }
 }
@@ -69,6 +77,8 @@ final class AppModel: ObservableObject {
     @Published var askCleanAt: Date?
     /// `-startPage clean` on the command line opens a page directly (handy for screenshots).
     @Published var page = Page(rawValue: UserDefaults.standard.string(forKey: "startPage") ?? "") ?? .overview
+    /// A quick action can open a specific Settings card without making the user hunt for it.
+    @Published var settingsScrollTarget: String?
     @Published var session: MoleSession?
     /// Pages with work in progress, marked in the sidebar.
     @Published private(set) var busy = Set<Page>()
@@ -76,7 +86,12 @@ final class AppModel: ObservableObject {
     let clean = Scan(["clean", "--dry-run"], parse: SectionReport.parse)
     let optimize = Scan(["optimize", "--dry-run"], parse: SectionReport.parse)
     let apps = AppCatalog()
+    let packages = HomebrewFormulaCatalog()
     let diskMap = DiskMap()
+    let developerStorage = DeveloperStorageStore()
+    let localAI = LocalAIStore()
+    let storageAlerts = StorageAlertMonitor()
+    let autoCleanup = AutoCleanupScheduler()
     let leftovers = LeftoverStore()
     /// The privacy switches and their undo history, kept while the app runs.
     let privacy = PrivacyStore()
@@ -90,12 +105,11 @@ final class AppModel: ObservableObject {
         optimize.onBusyChange = { [weak self] in self?.mark(.optimize, $0) }
         leftovers.onBusyChange = { [weak self] in self?.mark(.uninstall, $0) }
         diskMap.onBusyChange = { [weak self] in self?.mark(.storage, $0) }
-        Task {
-            await leftovers.load()
-            await refreshStale()
-        }
+        Task { await refreshStale() }
+        storageAlerts.start()
         if !Self.reviewMode {
             removals.start()
+            autoCleanup.start()
         }
         // A window left open for days still gets fresh results when the user comes back to it.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
@@ -111,19 +125,31 @@ final class AppModel: ObservableObject {
         ["snapshot", "tour", "replayRun", "scanPreview"].contains { UserDefaults.standard.string(forKey: $0) != nil }
     }
 
-    /// Last results come from the cache at once. In the background, one at a time so the Mac
-    /// stays responsive, anything missing or older than a few hours is checked again: quick
-    /// scans first, the slow walk (Storage) last. Pages never re-scan on their own; the Rescan
-    /// buttons do.
+    /// Last results come from the cache at once. Only the page the user is looking at refreshes
+    /// a missing or stale result, so opening Widmut never starts a tour of the whole disk.
     func refreshStale() async {
         guard !refreshing, !Self.reviewMode else { return }
         refreshing = true
         defer { refreshing = false }
-        await leftovers.refreshIfAppsChanged()
-        await optimize.refreshIfStale()
-        await apps.refreshIfStale()
-        await clean.refreshIfStale()
-        await diskMap.refreshIfStale()
+        switch page {
+        case .cleanup:
+            await clean.refreshIfStale()
+        case .recovery:
+            async let cleanup: Void = clean.refreshIfStale()
+            async let storage: Void = diskMap.refreshIfStale()
+            _ = await (cleanup, storage)
+        case .uninstall:
+            await leftovers.refreshIfAppsChanged()
+            await apps.refreshIfStale()
+        case .optimize:
+            await optimize.refreshIfStale()
+        case .storage:
+            await diskMap.refreshIfStale()
+        case .models:
+            await localAI.refreshIfStale()
+        case .overview, .privacy, .activity, .settings:
+            break
+        }
     }
 
     private func mark(_ page: Page, _ on: Bool) {
@@ -134,7 +160,20 @@ final class AppModel: ObservableObject {
     func run(_ title: String, _ args: [String], plan: Int64? = nil, responders: [MoleSession.Responder] = [],
              onFinish: (() -> Void)? = nil) {
         guard session == nil else { return }
-        let s = MoleSession(title: title, args: args, plan: plan, responders: responders)
+        let s = MoleSession(title: title, args: args, plan: plan, responders: responders,
+                            availableBefore: DiskCapacity.available())
+        finishHandler = onFinish
+        session = s
+        s.start()
+    }
+
+    /// Starts a native tool in the same cancellable run sheet used for Mole commands.
+    /// Callers supply a resolved executable URL and argv tokens; no shell is involved.
+    func runExternal(_ title: String, executable: URL, args: [String], onFinish: (() -> Void)? = nil) {
+        guard session == nil, executable.isFileURL,
+              FileManager.default.isExecutableFile(atPath: executable.path) else { return }
+        let s = MoleSession(title: title, args: args, availableBefore: DiskCapacity.available(),
+                            executableURL: executable)
         finishHandler = onFinish
         session = s
         s.start()
@@ -149,6 +188,10 @@ final class AppModel: ObservableObject {
     }
 
     private var finishHandler: (() -> Void)?
+
+    /// Supplied by RootView so Notification Center can open the correct page even after the last
+    /// window was closed while the menu bar helper kept Widmut running.
+    var openPage: ((Page) -> Void)?
 
     /// Closes the run sheet; `sessionDismissed` follows once it is gone.
     func closeSession() { session = nil }
