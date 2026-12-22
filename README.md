@@ -25,7 +25,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 * **Modern Pro Obsidian Design:** Solid dark surfaces with Solar Amber accents built entirely with native SwiftUI and SF Pro typography.
 * **Review Before Cleanup:** Widmut shows what an action changes. Files it can move safely go to the Trash; permanent model removal is labelled and confirmed separately.
 * **Storage Clarity:** Interactive folder map, cleanup estimates, Trash guidance, and observed Mac free space before and after a run.
-* **Guided Space Recovery:** One read-only starting point for cleanup and storage scans, with separate estimates, clear safety notes, and an expandable Docker and VM storage review for developers.
+* **Guided Space Recovery:** One read-only starting point for cleanup and storage scans, with separate estimates, clear safety notes, on-demand large-app sizing, and expandable Docker and VM storage review for developers.
 * **App Uninstaller & Leftover Cleaner:** Completely remove applications alongside their hidden Application Support, cache, and preference files.
 * **AI Model Manager:** Inspect Apple Intelligence assets, Ollama models, and LM Studio models. See what is loaded in memory; unload models or remove their disk files with provider-specific safeguards.
 * **Live System Monitor:** Real-time menu bar and dashboard monitor for CPU, memory pressure, battery, network, and disk usage.
@@ -40,7 +40,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 | Feature | Description |
 |---|---|
 | **Overview** | Real-time Mac vitals and a checkup with clear next steps for storage, CPU, memory, and temperature |
-| **Free Up Space** | A read-only recovery plan for temporary files and safe-to-review storage items, with separate Docker and VM inventory for developers |
+| **Free Up Space** | A read-only recovery plan for temporary files and safe-to-review storage items, on-demand large-app sizing, and separate Docker and VM inventory for developers |
 | **Cleanup** | Scan and preview system and user caches, log files, and temporary data with one-click safe cleaning |
 | **Uninstaller** | Comprehensive app catalog sorted by size or name with leftovers detection for already-deleted apps |
 | **Speed Up** | Preview and run supported system maintenance routines |

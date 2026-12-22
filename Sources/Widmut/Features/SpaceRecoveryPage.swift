@@ -8,13 +8,16 @@ struct SpaceRecoveryPage: View {
     @ObservedObject var monitor: StatusMonitor
     @ObservedObject var clean: Scan<SectionReport>
     @ObservedObject var map: DiskMap
+    @ObservedObject var apps: AppCatalog
     @ViewState private var showDeveloperStorage = false
+    @ViewState private var showLargeApps = false
 
     private var safeStorageItems: [AnalyzeResult.Entry] {
         SpaceRecoveryReview.cleanableInsights(in: map.result, home: FileManager.default.homeDirectoryForCurrentUser.path)
     }
 
     private var largestStorageItem: AnalyzeResult.Entry? { safeStorageItems.first }
+    private var largestApps: [InstalledApp] { SpaceRecoveryReview.largestApps(apps.apps) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -27,6 +30,7 @@ struct SpaceRecoveryPage: View {
 
             developerStorageSection
             accuracyNote
+            largeAppsSection
             moreWaysToReview
         }
         .task {
@@ -211,15 +215,83 @@ struct SpaceRecoveryPage: View {
         GlowCard(glow: .violet, style: .plain, padding: 18) {
             HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Still need more room?").cardTitle()
-                    Text("Review large apps or local AI models separately. Their data can matter, so Widmut asks you to choose each removal.")
+                    Text("Local AI models").cardTitle()
+                    Text("Review model storage separately. Removing a model can mean downloading it again, so Widmut asks you to choose each removal.")
                         .caption().fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button("Large apps") { withAnimation(Motion.page) { model.page = .uninstall } }
-                    .buttonStyle(.pillSecondary)
                 Button("AI models") { withAnimation(Motion.page) { model.page = .models } }
                     .buttonStyle(.pillSecondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var largeAppsSection: some View {
+        GlowCard(glow: .violet, style: .plain, padding: 18) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Large apps").cardTitle()
+                        Text("Check installed app sizes when you want another option. Widmut only reads the list here; removal still happens in Uninstaller after review.")
+                            .caption().fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Button(showLargeApps ? "Hide app sizes" : "Check app sizes") {
+                        let opening = !showLargeApps
+                        withAnimation(Motion.spring) { showLargeApps = opening }
+                        if opening { Task { await apps.refreshIfStale() } }
+                    }
+                    .buttonStyle(.pillSecondary)
+                }
+
+                if showLargeApps {
+                    if apps.loading {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("Checking installed app sizes…").caption()
+                        }
+                        .padding(.top, 2)
+                        .transition(.blurFade)
+                    } else if let error = apps.error {
+                        EmptyState(symbol: "exclamationmark.triangle", text: "App sizes could not be checked",
+                                   detail: error, actionTitle: "Try again") {
+                            Task { await apps.load() }
+                        }
+                        .transition(.blurFade)
+                    } else if largestApps.isEmpty {
+                        EmptyState(symbol: "app.dashed", text: "No app sizes to compare yet",
+                                   detail: "Open Uninstaller to review the installed app list.",
+                                   actionTitle: "Open Uninstaller") {
+                            withAnimation(Motion.page) { model.page = .uninstall }
+                        }
+                        .transition(.blurFade)
+                    } else {
+                        VStack(spacing: 0) {
+                            ForEach(largestApps) { app in
+                                HStack(spacing: 12) {
+                                    Image(systemName: "app.fill").font(.system(size: 12)).foregroundStyle(Glow.violet.color)
+                                    Text(app.name).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+                                    Spacer()
+                                    Text(app.bytes?.bytesText ?? "Size unavailable")
+                                        .font(.system(size: 12, weight: .semibold, design: .rounded))
+                                        .monospacedDigit().foregroundStyle(Theme.secondaryText)
+                                }
+                                .padding(.vertical, 8)
+                                if app.id != largestApps.last?.id { Divider().opacity(0.12) }
+                            }
+                        }
+                        .transition(.blurFade)
+                        HStack {
+                            Text("App size is an estimate; app data may be listed separately.").caption()
+                            Spacer()
+                            Button("Review in Uninstaller") {
+                                withAnimation(Motion.page) { model.page = .uninstall }
+                            }
+                            .buttonStyle(.pillSecondary)
+                        }
+                    }
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -274,5 +346,16 @@ enum SpaceRecoveryReview {
             entry.isInsight && entry.size > 0 && TrashPolicy.allowsInsight(entry.path, home: home)
                 && exists(entry.path) && !entry.name.contains("Old Downloads")
         }.sorted { $0.size > $1.size }
+    }
+
+    static func largestApps(_ apps: [InstalledApp], limit: Int = 3) -> [InstalledApp] {
+        guard limit > 0 else { return [] }
+        return apps.filter { ($0.bytes ?? 0) > 0 }
+            .sorted {
+                if $0.bytes != $1.bytes { return ($0.bytes ?? 0) > ($1.bytes ?? 0) }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+            .prefix(limit)
+            .map { $0 }
     }
 }

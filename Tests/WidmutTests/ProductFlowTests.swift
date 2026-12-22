@@ -27,6 +27,19 @@ struct ProductFlowTests {
         #expect(SpaceRecoveryReview.cleanableInsights(in: nested, home: home).isEmpty)
     }
 
+    @Test func spaceRecoveryRanksOnlyAppsWithKnownPositiveSizes() {
+        func app(_ name: String, size: String?) -> InstalledApp {
+            .init(name: name, bundle_id: nil, source: nil, uninstall_name: name, path: "/Applications/\(name).app", size: size)
+        }
+        let ranked = SpaceRecoveryReview.largestApps([
+            app("Tiny", size: "10MB"), app("Unknown", size: nil), app("Large", size: "2.4GB"),
+            app("Medium", size: "740MB"), app("Zero", size: "0B"),
+        ])
+
+        #expect(ranked.map(\.name) == ["Large", "Medium", "Tiny"])
+        #expect(SpaceRecoveryReview.largestApps([app("Large", size: "2.4GB")], limit: 0).isEmpty)
+    }
+
     @Test func homebrewFormulaInventoryParsesVersionsAndRejectsUnsafeNames() {
         let formulas = HomebrewFormulaListParser.parse("""
         node 22.14.0
