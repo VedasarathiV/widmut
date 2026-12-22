@@ -1,13 +1,13 @@
 <div align="center">
 
-<a href="https://vedasarathiv.github.io/widmut/"><img src="docs/logo.png" width="160" alt="Widmut — interactive project site" /></a>
+<img src="docs/icon.png" width="160" alt="Widmut app icon" />
 
 # Widmut
 
 **The modern, powerful, and private Mac cleaner.**  
 A fast, native macOS application designed to clean caches, uninstall apps with all leftovers, visualize and manage disk space, optimize performance, and protect your privacy.
 
-<a href="https://vedasarathiv.github.io/widmut/">Explore the interactive site</a> · <a href="#quick-navigation">Jump to a feature</a> · <a href="https://github.com/VedasarathiV/widmut">View source</a>
+<a href="#quick-navigation">Jump to a feature</a> · <a href="https://github.com/VedasarathiV/widmut">View source</a>
 
 <p>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2fa37a" alt="GPL-3.0 license" /></a>
@@ -17,7 +17,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 
 <br/>
 
-<a href="https://vedasarathiv.github.io/widmut/"><img src="docs/widmut-preview.png" width="880" alt="Widmut macOS overview and live system monitor — open the interactive project site" /></a>
+<img src="docs/widmut-preview.png" width="880" alt="Widmut macOS overview and live system monitor" />
 
 </div>
 
