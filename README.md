@@ -1,23 +1,53 @@
 <div align="center">
 
-<img src="docs/logo.png" width="160" alt="Widmut logo" />
+<a href="https://vedasarathiv.github.io/widmut/"><img src="docs/logo.png" width="160" alt="Widmut — interactive project site" /></a>
 
 # Widmut
 
 **The modern, powerful, and private Mac cleaner.**  
 A fast, native macOS application designed to clean caches, uninstall apps with all leftovers, visualize and manage disk space, optimize performance, and protect your privacy.
 
-[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2fa37a)](LICENSE)
-[![macOS 15+](https://img.shields.io/badge/macOS-15%2B-111?logo=apple)](#install)
-[![Swift 6.2+](https://img.shields.io/badge/Swift-6.2%2B-FA9322?logo=swift)](#build)
+<a href="https://vedasarathiv.github.io/widmut/">Explore the interactive site</a> · <a href="#quick-navigation">Jump to a feature</a> · <a href="https://github.com/VedasarathiV/widmut">View source</a>
+
+<p>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2fa37a" alt="GPL-3.0 license" /></a>
+<a href="#requirements"><img src="https://img.shields.io/badge/macOS-15%2B-111?logo=apple" alt="macOS 15 or later" /></a>
+<a href="https://github.com/VedasarathiV/widmut/actions/workflows/ci.yml"><img src="https://github.com/VedasarathiV/widmut/actions/workflows/ci.yml/badge.svg?branch=main" alt="macOS CI" /></a>
+</p>
 
 <br/>
 
-<img src="docs/widmut-preview.png" width="880" alt="Widmut Overview and System Monitor" />
+<a href="https://vedasarathiv.github.io/widmut/"><img src="docs/widmut-preview.png" width="880" alt="Widmut macOS overview and live system monitor — open the interactive project site" /></a>
 
 </div>
 
 ---
+
+## Quick navigation
+
+<p id="quick-navigation">
+<a href="#free-up-space">Free up space</a> ·
+<a href="#cleanup">Clean caches</a> ·
+<a href="#uninstaller">Uninstall apps</a> ·
+<a href="#developer-storage">Developer storage</a> ·
+<a href="#ai-models">Manage local AI</a> ·
+<a href="#safety-and-privacy">Safety and privacy</a> ·
+<a href="#building-from-source">Build from source</a>
+</p>
+
+<details>
+<summary><strong>Choose what you want to do</strong></summary>
+
+| Your goal | Start here |
+|---|---|
+| Find a safe way to make room | [Free Up Space](#free-up-space) |
+| Preview and clean temporary files | [Cleanup](#cleanup) |
+| Remove an app and review its leftovers | [Uninstaller](#uninstaller) |
+| Check Xcode, Docker, or VM storage | [Developer storage](#developer-storage) |
+| See what local AI models use | [AI Models](#ai-models) |
+| Understand CPU, memory, or heat warnings | [Mac Checkup](#mac-checkup) |
+
+</details>
 
 ## Highlights
 
@@ -39,17 +69,26 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 
 | Feature | Description |
 |---|---|
-| **Overview** | Real-time Mac vitals and a checkup with clear next steps for storage, CPU, memory, and temperature |
-| **Free Up Space** | A read-only recovery plan for temporary files and safe-to-review storage items, on-demand large-app sizing, and separate Docker and VM inventory for developers |
-| **Cleanup** | Scan and preview system and user caches, log files, and temporary data with one-click safe cleaning |
-| **Uninstaller** | Comprehensive app catalog sorted by size or name with leftovers detection for already-deleted apps |
+| <a id="mac-checkup"></a>**Mac Checkup** | Real-time Mac vitals and a checkup with clear next steps for storage, CPU, memory, and temperature |
+| <a id="free-up-space"></a>**Free Up Space** | A read-only recovery plan for temporary files and safe-to-review storage items, on-demand large-app sizing, and separate Docker and VM inventory for developers |
+| <a id="cleanup"></a>**Cleanup** | Scan and preview system and user caches, log files, and temporary data with one-click safe cleaning |
+| <a id="uninstaller"></a>**Uninstaller** | Comprehensive app catalog sorted by size or name with leftovers detection for already-deleted apps |
 | **Speed Up** | Preview and run supported system maintenance routines |
 | **Storage** | Folder-by-folder space visualizer, safe review actions, Finder reveals, and clear Trash/free-space feedback |
-| **AI Models** | Inspect Apple Intelligence, Ollama, and LM Studio models; see memory and disk use; unload or remove with explicit confirmation |
+| <a id="ai-models"></a>**AI Models** | Inspect Apple Intelligence, Ollama, and LM Studio models; see memory and disk use; unload or remove with explicit confirmation |
 | **Privacy** | Review the system preferences Widmut can change, with an undo journal |
 | **Activity** | Searchable audit trail of actions, scheduled cache cleanup, and observed free-space changes |
 | **Settings** | Protected paths, optional low-storage notifications, scheduled package-cache cleanup, login behavior, and menu bar controls |
 | **Menu Bar Tray** | Discreet, lightweight status monitor with quick actions right from your menu bar |
+
+<a id="developer-storage"></a>
+
+<details>
+<summary><strong>How developer storage review works</strong></summary>
+
+Xcode and package-manager cache estimates appear in Cleanup. Widmut can also inventory Docker usage and host-allocated Colima/Lima VM files. Docker usage is checked when requested; VM disk limits are shown separately from bytes allocated on the Mac. Widmut does not remove VM files from this inventory.
+
+</details>
 
 ---
 
@@ -100,6 +139,8 @@ swift test
 ```
 
 The source build is ad hoc signed for local development. It is not the signed public release. See [release preparation](docs/RELEASE.md) for the Developer ID, notarization, and Sparkle update requirements.
+
+<a id="safety-and-privacy"></a>
 
 ### What Widmut can and cannot clean
 
