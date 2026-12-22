@@ -8,6 +8,7 @@ struct SpaceRecoveryPage: View {
     @ObservedObject var monitor: StatusMonitor
     @ObservedObject var clean: Scan<SectionReport>
     @ObservedObject var map: DiskMap
+    @ViewState private var showDeveloperStorage = false
 
     private var safeStorageItems: [AnalyzeResult.Entry] {
         SpaceRecoveryReview.cleanableInsights(in: map.result, home: FileManager.default.homeDirectoryForCurrentUser.path)
@@ -24,6 +25,7 @@ struct SpaceRecoveryPage: View {
                 storageOption
             }
 
+            developerStorageSection
             accuracyNote
             moreWaysToReview
         }
@@ -169,6 +171,40 @@ struct SpaceRecoveryPage: View {
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.035)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline))
+    }
+
+    private var developerStorageSection: some View {
+        GlowCard(glow: .lime, style: .plain, padding: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+                Button {
+                    withAnimation(Motion.spring) { showDeveloperStorage.toggle() }
+                    if showDeveloperStorage { model.developerStorage.refreshVirtualMachines() }
+                } label: {
+                    HStack(spacing: 11) {
+                        Image(systemName: "hammer.fill").font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Glow.lime.color).frame(width: 20)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Developer storage").cardTitle()
+                            Text("Xcode and package caches are in Temporary files. Open this section to inspect Docker and VM storage.")
+                                .caption().fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: showDeveloperStorage ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.secondaryText)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showDeveloperStorage ? "Hide developer storage details" : "Show developer storage details")
+                .accessibilityHint("Shows Docker usage and host allocated space for Colima and Lima profiles")
+
+                if showDeveloperStorage {
+                    ContainerStorageCard(store: model.developerStorage)
+                        .transition(.blurFade)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var moreWaysToReview: some View {
