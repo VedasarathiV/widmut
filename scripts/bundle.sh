@@ -62,7 +62,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key><true/>
     <key>NSHumanReadableCopyright</key><string>© DigiMartrix. GPL-3.0. Widmut Mac Cleaner — digimartrix.com</string>
     <key>SUFeedURL</key><string>https://github.com/VedasarathiV/widmut/releases/latest/download/appcast.xml</string>
-    <key>SUPublicEDKey</key><string>QaDnpjb2kiIdqemydO9gyCCnyPQdQ2TuRqXxdx4cNjU=</string>
+    <key>SUPublicEDKey</key><string>7YjiTNJ9rYFi1eOlt572bWua9S2SsT6SLd4Lo//gZgs=</string>
     <key>SUEnableAutomaticChecks</key><true/>
     <key>SUAutomaticallyUpdate</key><true/>
 </dict>
