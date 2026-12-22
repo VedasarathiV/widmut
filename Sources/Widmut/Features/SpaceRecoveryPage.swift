@@ -181,6 +181,7 @@ struct SpaceRecoveryPage: View {
         GlowCard(glow: .lime, style: .plain, padding: 16) {
             VStack(alignment: .leading, spacing: 12) {
                 Button {
+                    Haptics.selection()
                     withAnimation(Motion.spring) { showDeveloperStorage.toggle() }
                     if showDeveloperStorage { model.developerStorage.refreshVirtualMachines() }
                 } label: {
@@ -238,6 +239,7 @@ struct SpaceRecoveryPage: View {
                     }
                     Spacer(minLength: 8)
                     Button(showLargeApps ? "Hide app sizes" : "Check app sizes") {
+                        Haptics.selection()
                         let opening = !showLargeApps
                         withAnimation(Motion.spring) { showLargeApps = opening }
                         if opening { Task { await apps.refreshIfStale() } }
