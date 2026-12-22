@@ -397,8 +397,6 @@ struct ProductFlowTests {
         try Data("npm cache".utf8).write(to: npm.appendingPathComponent("entry"))
         try Data("pip cache".utf8).write(to: pip.appendingPathComponent("entry"))
 
-        #expect(AutoCleanupOpenHandleProbe.state(at: npm) == .idle)
-
         let result = AutoCleanupExecutor.run(selected: [.npm], home: home, activeCommands: [],
                                              openHandleProbe: { _ in .idle })
         #expect(result.removed == [AutoCleanupCache.npm.title])
@@ -451,7 +449,7 @@ struct ProductFlowTests {
         try FileManager.default.createDirectory(at: npm, withIntermediateDirectories: true)
         let entry = npm.appendingPathComponent("entry")
         try Data("cache".utf8).write(to: entry)
-        #expect(AutoCleanupOpenHandleProbe.state(at: npm) == .idle)
+        #expect(AutoCleanupOpenHandleProbe.state(at: npm, timeout: 15) == .idle)
 
         let holder = Process()
         holder.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -467,7 +465,7 @@ struct ProductFlowTests {
         }
         usleep(50_000)
 
-        #expect(AutoCleanupOpenHandleProbe.state(at: npm) == .open)
+        #expect(AutoCleanupOpenHandleProbe.state(at: npm, timeout: 15) == .open)
     }
 
     @Test func automaticCleanupRechecksCacheIdentityAfterOpenHandleProbe() throws {

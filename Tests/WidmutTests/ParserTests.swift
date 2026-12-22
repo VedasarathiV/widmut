@@ -112,6 +112,7 @@ struct BehaviourTests {
 
 /// Drives real Mole sessions in a pseudo-terminal, with harmless commands only.
 @MainActor
+@Suite(.serialized)
 struct SessionTests {
     private func waitUntil(_ session: MoleSession, seconds: Double, _ done: (MoleSession) -> Bool) async {
         let end = Date().addingTimeInterval(seconds)
@@ -133,7 +134,9 @@ struct SessionTests {
         defer { for sig in [SIGINT, SIGTERM, SIGHUP] { signal(sig, SIG_DFL) } }
         let s = MoleSession(title: "Preview", args: ["uninstall", "--dry-run", "Steam"])
         s.start()
-        try? await Task.sleep(for: .seconds(1.5))
+        await waitUntil(s, seconds: 15) { !$0.lines.isEmpty || $0.isFinished }
+        #expect(!s.lines.isEmpty)
+        #expect(!s.isFinished)
         let stopped = Date()
         s.cancel()
         await waitUntil(s, seconds: 6) { $0.isFinished }

@@ -11,7 +11,7 @@ Widmut is a native SwiftUI Mac maintenance and storage review app. It is GPL-3.0
 
 ## Build and tests
 
-* Use Swift Package Manager: `swift build`, `swift test`, and `scripts/bundle.sh`. Do not add dependencies without recording why.
+* Use Swift Package Manager: `swift build`, `swift test --no-parallel`, and `scripts/bundle.sh`. Do not add dependencies without recording why.
 * Tests use Swift Testing (`import Testing`), not XCTest. Keep `@ViewState` for SwiftUI state; the current toolchain’s `@State` macro plugin is unavailable in this project setup.
 * `scripts/bundle.sh` creates an ad hoc signed local `build/Widmut.app`. `scripts/release.sh` creates and notarizes distribution assets when valid credentials are configured; it does not publish them.
 * CI is in `.github/workflows/ci.yml`. `scripts/release-check.sh` checks app metadata, required bundled components, signature, and universal architecture.
