@@ -4,6 +4,29 @@ import Testing
 @testable import Widmut
 
 struct ProductFlowTests {
+    @Test func spaceRecoveryOnlyOffersTheStorageItemsTheDetailedPageAllows() {
+        let home = "/Users/recovery-test"
+        func entry(_ name: String, _ path: String, size: Int64 = 1_000, insight: Bool? = true) -> AnalyzeResult.Entry {
+            .init(name: name, path: path, size: size, is_dir: true, last_access: nil, insight: insight, cleanable: nil)
+        }
+        let result = AnalyzeResult(path: nil, overview: true, scan_status: nil, entries: [
+            entry("Simulator cache", "\(home)/Library/Developer/CoreSimulator/Caches/Old"),
+            entry("Private data", "\(home)/Library/Containers/App/Data"),
+            entry("Personal downloads", "\(home)/Downloads/Archive"),
+            entry("Old Downloads (90d+)", "\(home)/Downloads", size: 500),
+            entry("Not a summary", "\(home)/Library/Developer/Simulators", insight: false),
+            entry("Zero size", "\(home)/Library/Caches/Empty", size: 0),
+            entry("Missing item", "\(home)/Library/Caches/Missing"),
+        ], large_files: nil)
+
+        let reviewed = SpaceRecoveryReview.cleanableInsights(in: result, home: home) { !$0.hasSuffix("/Missing") }
+
+        #expect(reviewed.map(\.name) == ["Simulator cache"])
+        #expect(SpaceRecoveryReview.cleanableInsights(in: nil, home: home).isEmpty)
+        let nested = AnalyzeResult(path: nil, overview: false, scan_status: nil, entries: result.entries, large_files: nil)
+        #expect(SpaceRecoveryReview.cleanableInsights(in: nested, home: home).isEmpty)
+    }
+
     @Test func homebrewFormulaInventoryParsesVersionsAndRejectsUnsafeNames() {
         let formulas = HomebrewFormulaListParser.parse("""
         node 22.14.0
@@ -296,7 +319,8 @@ struct ProductFlowTests {
         #expect(findings.map(\.id).contains("memory-4"))
         #expect(findings.map(\.id).contains("cpu-sustained"))
         #expect(findings.map(\.id).contains("thermal-hot"))
-        #expect(findings.allSatisfy { $0.destination == .storage || $0.destination == nil })
+        #expect(findings.first(where: { $0.id == "storage-low" })?.destination == .recovery)
+        #expect(findings.allSatisfy { $0.destination == .recovery || $0.destination == nil })
         #expect(findings.first(where: { $0.id == "cpu-sustained" })?.detail.contains("Renderer") == true)
     }
 

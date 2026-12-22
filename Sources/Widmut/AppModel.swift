@@ -1,13 +1,14 @@
 import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
-    case overview, cleanup, uninstall, optimize, storage, models, privacy, activity, settings
+    case overview, recovery, cleanup, uninstall, optimize, storage, models, privacy, activity, settings
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .overview: "Overview"
+        case .recovery: "Free Up Space"
         case .cleanup: "Cleanup"
         case .uninstall: "Uninstaller"
         case .optimize: "Speed Up"
@@ -22,6 +23,7 @@ enum Page: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .overview: "circle.hexagongrid"
+        case .recovery: "externaldrive.badge.plus"
         case .cleanup: "sparkles"
         case .uninstall: "trash"
         case .optimize: "bolt"
@@ -36,6 +38,7 @@ enum Page: String, CaseIterable, Identifiable {
     var glow: Glow {
         switch self {
         case .overview, .activity, .models: .violet
+        case .recovery: .blue
         case .cleanup: .magenta
         case .uninstall, .privacy: .ember
         case .optimize, .settings: .sage
@@ -46,6 +49,7 @@ enum Page: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .overview: "Live health of this Mac"
+        case .recovery: "A measured plan for making room"
         case .cleanup: "Caches, logs and leftovers of removed apps"
         case .uninstall: "Uninstall apps and Homebrew packages; review leftover files"
         case .optimize: "Refresh system caches and services"
@@ -59,7 +63,8 @@ enum Page: String, CaseIterable, Identifiable {
 
     var shortcut: KeyEquivalent {
         let keys: [Page: Character] = [.overview: "1", .cleanup: "2", .uninstall: "3", .optimize: "4",
-                                       .storage: "5", .models: "6", .privacy: "7", .activity: "8", .settings: ","]
+                                       .storage: "5", .models: "6", .privacy: "7", .activity: "8",
+                                       .recovery: "9", .settings: ","]
         return KeyEquivalent(keys[self] ?? "1")
     }
 }
@@ -129,6 +134,10 @@ final class AppModel: ObservableObject {
         switch page {
         case .cleanup:
             await clean.refreshIfStale()
+        case .recovery:
+            async let cleanup: Void = clean.refreshIfStale()
+            async let storage: Void = diskMap.refreshIfStale()
+            _ = await (cleanup, storage)
         case .uninstall:
             await leftovers.refreshIfAppsChanged()
             await apps.refreshIfStale()

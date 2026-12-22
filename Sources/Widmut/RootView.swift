@@ -69,6 +69,7 @@ struct RootView: View {
     @ViewBuilder private var content: some View {
         switch model.page {
         case .overview: OverviewPage(monitor: model.status)
+        case .recovery: SpaceRecoveryPage(monitor: model.status, clean: model.clean, map: model.diskMap)
         case .cleanup: CleanPage(scan: model.clean)
         case .uninstall: UninstallPage(catalog: model.apps, packages: model.packages, leftovers: model.leftovers)
         case .optimize: OptimizePage(scan: model.optimize)

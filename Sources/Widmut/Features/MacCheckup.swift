@@ -35,12 +35,12 @@ enum MacDiagnostics {
                 findings.append(.init(id: "storage-low", severity: .urgent, icon: "externaldrive.badge.exclamationmark",
                                       title: "Storage is nearly full",
                                       detail: "About \(free.bytesText) is available. Review the largest folders and cleanup preview before removing anything.",
-                                      action: "Review storage", destination: .storage))
+                                      action: "See space options", destination: .recovery))
             } else if freePercent <= 0.20 {
                 findings.append(.init(id: "storage-tight", severity: .attention, icon: "externaldrive",
                                       title: "Storage is getting tight",
                                       detail: "About \(free.bytesText) is available. A folder scan can show where that space is going.",
-                                      action: "Explore storage", destination: .storage))
+                                      action: "Make a space plan", destination: .recovery))
             }
         }
 

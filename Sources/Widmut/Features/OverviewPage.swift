@@ -209,12 +209,12 @@ struct OverviewPage: View {
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Welcome to Widmut").font(.system(size: 13.5, weight: .semibold))
-                    Text("Your Mac checkup is below. Explore storage, preview cleanup, or manage local AI models. Widmut explains what actions change before you choose them.")
+                    Text("Start with a read-only space plan, preview cleanup, or review local AI models. Widmut shows what each action changes before you decide.")
                         .font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
                         .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 8)
-                Button("Review storage") { openFirstRunPage(.storage) }
+                Button("Free up space") { openFirstRunPage(.recovery) }
                     .buttonStyle(.pill)
                 Button("Preview cleanup") { openFirstRunPage(.cleanup) }
                     .buttonStyle(.pillSecondary)

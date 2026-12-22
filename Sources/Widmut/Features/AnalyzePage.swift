@@ -385,12 +385,7 @@ struct AnalyzePage: View {
         let placesList = entries.filter { !$0.isInsight }
         let insights = entries.filter(\.isInsight)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let cleanableInsights = insights.filter {
-            $0.size > 0 &&
-            TrashPolicy.allowsInsight($0.path, home: home) &&
-            FileManager.default.fileExists(atPath: ($0.path as NSString).expandingTildeInPath) &&
-            !$0.name.contains("Old Downloads")
-        }
+        let cleanableInsights = SpaceRecoveryReview.cleanableInsights(in: map.result, home: home)
         let totalCleanable = cleanableInsights.map(\.size).reduce(0, +)
 
         return VStack(alignment: .leading, spacing: 18) {
