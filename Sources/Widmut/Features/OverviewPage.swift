@@ -8,9 +8,11 @@ final class StatusMonitor: ObservableObject {
     @Published var status: SystemStatus?
     @Published var pressure: MemoryPressure?
     @Published var failed: String?
+    @Published private(set) var cpuHighFor: TimeInterval = 0
     /// Fixed-length histories (oldest first), so the sparks keep the same bar width from the start.
     @Published var rxHistory = Array(repeating: 0.0, count: historyLength)
     private var task: Task<Void, Never>?
+    private var cpuHighSince: Date?
 
     func start() {
         guard task == nil else { return }
@@ -50,6 +52,13 @@ final class StatusMonitor: ObservableObject {
               let s = try? JSONDecoder().decode(SystemStatus.self, from: data) else { return }
         status = s
         pressure = MemoryPressure.now
+        if (s.cpu?.usage ?? 0) >= 85 {
+            if cpuHighSince == nil { cpuHighSince = Date() }
+            cpuHighFor = Date().timeIntervalSince(cpuHighSince ?? Date())
+        } else {
+            cpuHighSince = nil
+            cpuHighFor = 0
+        }
         let rx = (s.network ?? []).compactMap(\.rx_rate_mbs).reduce(0, +)
         rxHistory = Array((rxHistory + [rx]).suffix(Self.historyLength))
     }
@@ -86,15 +95,20 @@ enum MemoryPressure: Int32 {
 struct OverviewPage: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var monitor: StatusMonitor
+    @AppStorage("welcome.dismissed") private var welcomeDismissed = false
 
     var body: some View {
         let s = monitor.status
         VStack(spacing: 18) {
+            if !welcomeDismissed && !AppModel.reviewMode { welcomeCard.unredacted() }
+
             HStack(spacing: 18) {
                 diskCard(s).frame(maxWidth: .infinity)
                 healthCard(s).frame(width: 330)
             }
             .frame(height: 250)
+
+            MacCheckupCard(monitor: monitor)
 
             HStack(spacing: 18) {
                 cpuCard(s)
@@ -106,12 +120,16 @@ struct OverviewPage: View {
 
             HStack(spacing: 18) {
                 processesCard(s).frame(maxWidth: .infinity)
-                VStack(spacing: 12) {
+                VStack(spacing: 8) {
                     ScanQuickAction(title: "Caches and logs", scan: model.clean, glow: .magenta, bytes: \.total, liveBytes: \.bytes) {
                         model.page = .cleanup
                     }
                     LeftoversQuickAction(store: model.leftovers) { model.page = .uninstall }
-                    AIQuickAction { model.page = .privacy }
+                    AIQuickAction(store: model.localAI) { model.page = .models }
+                    AutoCleanupQuickAction(scheduler: model.autoCleanup) {
+                        model.page = .settings
+                        model.settingsScrollTarget = "settings.scheduledCleanup"
+                    }
                 }
                 .frame(width: 330)
             }
@@ -131,26 +149,89 @@ struct OverviewPage: View {
 
     private func diskCard(_ s: SystemStatus?) -> some View {
         let disk = s?.rootDisk
-        let free = (disk?.total ?? 0) - (disk?.used ?? 0)
-        let used = disk.map { Double($0.used) / Double(max($0.total, 1)) } ?? 0
-        return GlowCard(glow: .blue, style: .rim) {
-            VStack(alignment: .leading) {
-                HStack {
-                    Text("Free space").cardTitle()
+        let free = max(0, (disk?.total ?? 0) - (disk?.used ?? 0))
+        let used = disk.map { min(max(Double($0.used) / Double(max($0.total, 1)), 0), 1) } ?? 0
+        let freePercent = disk.map { Int((100 * Double(free) / Double(max($0.total, 1))).rounded()) } ?? 0
+        let low = disk != nil && freePercent <= 10
+        let tight = disk != nil && freePercent <= 20
+        let stateColor = low ? Theme.danger : tight ? Color.orange : Glow.blue.color
+        let stateTitle = disk == nil ? "Checking" : low ? "Almost full" : tight ? "Getting tight" : "Room to work"
+        let stateDetail = low
+            ? "Only \(freePercent)% available. Review large folders and safe cleanup options."
+            : tight ? "\(freePercent)% available. See which folders are using the most space."
+                    : "Explore folders and choose what you want to review."
+
+        return Button {
+            withAnimation(Motion.page) { model.page = .storage }
+        } label: {
+            GlowCard(glow: low ? .ember : .blue, style: .rim) {
+                VStack(alignment: .leading) {
+                    HStack {
+                        Text("Storage").cardTitle()
+                        Spacer()
+                        Tag(text: stateTitle, color: stateColor)
+                        if let p = disk?.purgeable, p > 0 {
+                            Tag(text: "\(p.bytesText) purgeable")
+                                .help("macOS can reclaim this space when needed. Purgeable space may overlap with available storage.")
+                        }
+                    }
                     Spacer()
-                    if let p = disk?.purgeable, p > 0 { Tag(text: "\(p.bytesText) purgeable") }
-                }
-                Spacer()
-                MetricValue(value: free.metric.value, unit: free.metric.unit + " free", dot: 7, live: true)
-                Spacer()
-                DotMeter(value: used, count: 48)
-                HStack {
-                    Text("\(disk?.used.bytesText ?? "–") used").caption()
+                    MetricValue(value: free.metric.value, unit: free.metric.unit + " free", dot: 7, live: true)
+                    Text(stateDetail).caption().lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Text("\(disk?.total.bytesText ?? "–") total").caption()
+                    DotMeter(value: used, count: 48, color: stateColor)
+                    HStack {
+                        Text("\(disk?.used.bytesText ?? "–") used").caption()
+                        Spacer()
+                        Text("\(disk?.total.bytesText ?? "–") total").caption()
+                    }
+                    HStack {
+                        Spacer()
+                        Label("Review storage", systemImage: "arrow.up.right")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+                    }
                 }
             }
         }
+        .buttonStyle(.plain)
+        .hoverLift()
+        .accessibilityLabel("Storage: \(free.bytesText) free of \(disk?.total.bytesText ?? "unknown total")")
+        .accessibilityHint("Opens the storage map and cleanup suggestions")
+    }
+
+    private var welcomeCard: some View {
+        GlowCard(glow: .ember, style: .rim, padding: 16) {
+            HStack(spacing: 13) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.accent)
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Theme.accent.opacity(0.12)))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Welcome to Widmut").font(.system(size: 13.5, weight: .semibold))
+                    Text("Your Mac checkup is below. Explore storage, preview cleanup, or manage local AI models. Widmut explains what actions change before you choose them.")
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
+                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Button("Review storage") { openFirstRunPage(.storage) }
+                    .buttonStyle(.pill)
+                Button("Preview cleanup") { openFirstRunPage(.cleanup) }
+                    .buttonStyle(.pillSecondary)
+                Button("AI models") { openFirstRunPage(.models) }
+                    .buttonStyle(.pillSecondary)
+                CircleIconButton(symbol: "xmark", help: "Dismiss welcome") {
+                    withAnimation(Motion.quick) { welcomeDismissed = true }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    private func openFirstRunPage(_ page: Page) {
+        welcomeDismissed = true
+        withAnimation(Motion.page) { model.page = page }
     }
 
     private func healthCard(_ s: SystemStatus?) -> some View {
@@ -339,25 +420,47 @@ struct LeftoversQuickAction: View {
     var body: some View {
         let all = store.leftovers ?? []
         return QuickAction(title: "Leftovers of removed apps",
-                           value: store.leftovers == nil ? "Looking…" : (all.isEmpty ? "None" : all.map(\.bytes).reduce(0, +).bytesText),
-                           detail: store.leftovers == nil ? "" : "\(all.count) bundle\(all.count == 1 ? "" : "s") left behind",
+                           value: store.leftovers == nil ? (store.scanning ? "Checking…" : "Open to check") : (all.isEmpty ? "None" : all.map(\.bytes).reduce(0, +).bytesText),
+                           detail: store.leftovers == nil ? "Find safe files from removed apps" : "\(all.count) bundle\(all.count == 1 ? "" : "s") left behind",
                            busy: store.scanning, glow: .ember, action: action)
     }
 }
 
 struct AIQuickAction: View {
+    @ObservedObject var store: LocalAIStore
     let action: () -> Void
     @ViewState private var bytes: Int64?
 
     var body: some View {
-        QuickAction(title: "Apple Intelligence Models",
-                    value: bytes.map { $0 == 0 ? "None" : $0.bytesText } ?? "Checking…",
-                    detail: "Purge & block in Privacy",
-                    busy: bytes == nil, glow: .ember, action: action)
+        let total = (bytes ?? 0) + store.models.reduce(Int64(0)) { $0 + $1.size }
+        return QuickAction(title: "AI models",
+                           value: bytes == nil || store.scanning ? "Checking…" : (total == 0 ? "None found" : total.bytesText),
+                           detail: "Apple, Ollama & LM Studio · review", busy: bytes == nil || store.scanning,
+                           glow: .ember, action: action)
             .task {
-                if bytes == nil {
-                    bytes = await Task.detached { AppleIntelligence.modelBytes() ?? 0 }.value
-                }
+                guard !AppModel.reviewMode else { return }
+                await store.refreshIfStale()
+                if bytes == nil { bytes = await Task.detached { AppleIntelligence.modelBytes() ?? 0 }.value }
             }
+    }
+}
+
+struct AutoCleanupQuickAction: View {
+    @ObservedObject var scheduler: AutoCleanupScheduler
+    let action: () -> Void
+
+    var body: some View {
+        QuickAction(title: "Scheduled cleanup", value: scheduler.enabled ? "On" : "Off",
+                    detail: detail, glow: scheduler.enabled ? .magenta : .sage, action: action)
+            .help(scheduler.enabled ? "Manage scheduled safe cleanup" : "Set up scheduled safe cleanup")
+    }
+
+    private var detail: String {
+        if scheduler.enabled {
+            return "\(scheduler.configuredCacheCount) cache group\(scheduler.configuredCacheCount == 1 ? "" : "s") · manage"
+        }
+        return scheduler.configuredCacheCount == 0
+            ? "Choose caches and set a schedule"
+            : "\(scheduler.configuredCacheCount) cache group\(scheduler.configuredCacheCount == 1 ? "" : "s") selected · finish setup"
     }
 }

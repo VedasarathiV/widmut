@@ -38,11 +38,11 @@ struct CleanPage: View {
             HStack(spacing: 12) {
                 Image(systemName: "brain.head.profile").font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.accent)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Apple Intelligence Models").font(.system(size: 13, weight: .semibold))
-                    Text("On-device AI models (up to 10+ GB) can be purged and blocked from redownloading.").caption()
+                    Text("AI models").font(.system(size: 13, weight: .semibold))
+                    Text("See which Apple or local AI models use storage or memory, then choose what happens to them.").caption()
                 }
                 Spacer()
-                Button("Manage AI Models") { model.page = .privacy }
+                Button("Manage AI Models") { model.page = .models }
                     .buttonStyle(.pillSecondary)
             }
             .padding(.horizontal, 16)
@@ -53,7 +53,9 @@ struct CleanPage: View {
             if let report {
                 Notes(notes: report.notes.filter { !$0.contains("System caches need sudo") })
                 if report.sections.isEmpty, !scan.scanning {
-                    EmptyState(symbol: "checkmark.seal", text: "Nothing to clean right now.")
+                    EmptyState(symbol: "checkmark.seal", text: "You're all caught up",
+                               detail: "No temporary files in these cleanup categories need attention.",
+                               actionTitle: "Review storage", action: { model.page = .storage }, glow: .magenta)
                 } else {
                     SectionGrid(sections: report.sections, glow: .magenta)
                 }
@@ -63,7 +65,7 @@ struct CleanPage: View {
             }
         }
         .confirmation($confirm)
-        .onAppear(perform: scan.startIfNeeded)
+        .onAppear { Task { await scan.refreshIfStale() } }
         .onChange(of: model.askCleanAt, initial: true) { _, at in
             guard let at else { return }
             model.askCleanAt = nil
@@ -192,7 +194,7 @@ struct OptimizePage: View {
                            detail: scan.error ?? "", actionTitle: "Try again", action: scan.start)
             }
         }
-        .onAppear(perform: scan.startIfNeeded)
+        .onAppear { Task { await scan.refreshIfStale() } }
     }
 
     private var footnote: String {

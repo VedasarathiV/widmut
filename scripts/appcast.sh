@@ -9,8 +9,15 @@ cd "$(dirname "$0")/.."
 VERSION="$(cat VERSION)"
 OUT="${1:-build}"
 ZIP="$OUT/Widmut.zip"
-SIGN="$(find .build/artifacts -path '*Sparkle/bin/sign_update' | head -1)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid VERSION: $VERSION" >&2; exit 1; }
+[[ -s "$ZIP" ]] || { echo "Missing release archive: $ZIP" >&2; exit 1; }
+SIGN="$(find .build/artifacts -path '*/Sparkle/bin/sign_update' -type f -print -quit 2>/dev/null || true)"
+[[ -x "$SIGN" ]] || { echo "Sparkle sign_update not found; run swift build first" >&2; exit 1; }
 SIGNATURE="$("$SIGN" "$ZIP")"   # sparkle:edSignature="…" length="…"
+[[ "$SIGNATURE" == *'sparkle:edSignature='* && "$SIGNATURE" == *'length='* ]] || {
+    echo "Sparkle did not return a valid EdDSA signature" >&2
+    exit 1
+}
 
 cat > "$OUT/appcast.xml" <<XML
 <?xml version="1.0" encoding="utf-8"?>
@@ -22,7 +29,7 @@ cat > "$OUT/appcast.xml" <<XML
       <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
       <sparkle:version>$VERSION</sparkle:version>
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
       <link>https://github.com/VedasarathiV/widmut/releases/tag/v$VERSION</link>
       <enclosure url="https://github.com/VedasarathiV/widmut/releases/download/v$VERSION/Widmut.zip"
                  type="application/octet-stream" $SIGNATURE />

@@ -1,5 +1,6 @@
 import Sparkle
 import SwiftUI
+import UserNotifications
 
 @main
 struct WidmutApp: App {
@@ -57,7 +58,7 @@ extension NSApplication {
     var widmutWindow: NSWindow? { windows.first { $0.identifier?.rawValue.hasPrefix("main") == true } }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private var signalSources: [DispatchSourceSignal] = []
     /// Set by the app once its model exists, so quitting can see a running session.
     weak var model: AppModel?
@@ -77,6 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Started from `swift run` the binary is not an app bundle yet; make it a normal app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        UNUserNotificationCenter.current().delegate = self
         // `kill` or a logout skips applicationWillTerminate; stop Mole's processes then too.
         for sig in [SIGTERM, SIGHUP, SIGINT] {
             // A do-nothing handler, not SIG_IGN: an ignored signal is inherited by every Mole
@@ -99,6 +101,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if RemovalWatcher.enabled, event?.eventID == kAEOpenApplication,
            event?.paramDescriptor(forKeyword: keyAEPropData)?.enumCodeValue == keyAELaunchedAsLogInItem {
             DispatchQueue.main.async { NSApp.widmutWindow?.close() }
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                               withCompletionHandler completionHandler: @escaping () -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            self?.model?.openPage?(.storage)
+            completionHandler()
         }
     }
 

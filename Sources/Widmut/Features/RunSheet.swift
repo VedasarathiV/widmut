@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The live view of a running Mole command: progress, Mole's own log, and native
+/// The live view of a running command: progress, its output, and native
 /// answers to its prompts (admin password, confirmations).
 struct RunSheet: View {
     @ObservedObject var session: MoleSession
@@ -30,7 +30,12 @@ struct RunSheet: View {
                     log
                 } else {
                     RunActivity(progress: RunProgress.parse(lines: session.lines, live: session.live),
-                                plan: session.plan, glow: glowForState, phase: session.phase)
+                                plan: session.plan, glow: glowForState, phase: session.phase,
+                                spaceBefore: session.availableBefore, spaceAfter: session.availableAfter,
+                                onReviewStorage: {
+                                    model.closeSession()
+                                    model.page = .storage
+                                })
                 }
             }
             .frame(height: showLog ? 420 : 480)
@@ -42,7 +47,7 @@ struct RunSheet: View {
             HStack {
                 Button(showLog ? "Hide log" : "Show log") { showLog.toggle() }
                     .buttonStyle(.pillSecondary)
-                    .help("Widmut's own output, line by line")
+                    .help("Command output, line by line")
                 Spacer()
                 if session.isFinished {
                     Button("Done") { model.closeSession() }
@@ -50,7 +55,7 @@ struct RunSheet: View {
                         .keyboardShortcut(.defaultAction)
                 } else {
                     Button("Stop") { session.cancel() }.buttonStyle(.pillSecondary)
-                        .help("Stops Widmut the way Ctrl-C would, so Widmut cleans up after itself")
+                        .help("Stops the current command and its child processes")
                 }
             }
         }
@@ -58,6 +63,11 @@ struct RunSheet: View {
         .frame(width: 680)
         .background(Theme.background)
         .animation(Motion.spring, value: session.phase)
+        .onChange(of: session.phase) { _, phase in
+            if case let .finished(code) = phase, code == 0, session.runsMole {
+                Haptics.completion()
+            }
+        }
         .interactiveDismissDisabled(!session.isFinished)
     }
 
@@ -72,7 +82,7 @@ struct RunSheet: View {
                     LogLine(text: session.live).opacity(0.75)
                 }
                 if session.lines.isEmpty, session.live.isEmpty {
-                    Text("Starting Widmut…").caption()
+                    Text("Starting command…").caption()
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,7 +95,7 @@ struct RunSheet: View {
         case .needsPassword:
             GlowCard(glow: .violet, style: .rim, padding: 18) {
                 VStack(alignment: .leading, spacing: 12) {
-                    Label("Widmut needs your administrator password for this step", systemImage: "lock.fill").cardTitle()
+                    Label("This step needs your administrator password", systemImage: "lock.fill").cardTitle()
                     HStack {
                         SecureField("Password", text: $password)
                             .textFieldStyle(.plain)
@@ -207,6 +217,9 @@ private struct RunActivity: View {
     let plan: Int64?
     let glow: Glow
     let phase: MoleSession.Phase
+    let spaceBefore: Int64?
+    let spaceAfter: Int64?
+    let onReviewStorage: () -> Void
 
     private var done: [RunProgress.Step] { progress.steps.filter { $0.kind == .done } }
     /// Mole's own total from its question, else the sizes it listed, else the total the user confirmed.
@@ -237,7 +250,7 @@ private struct RunActivity: View {
         switch phase {
         case .running:
             progress.now ?? progress.steps.last?.section.map { "Working on \($0.lowercased())" }
-                ?? (progress.steps.isEmpty ? "Starting Widmut" : "Working")
+                ?? (progress.steps.isEmpty ? "Starting command" : "Working")
         case .needsPassword: "Waiting for your password"
         case .needsAnswer: progress.review.isEmpty ? "Waiting for your answer" : "Check what Widmut will remove, then confirm"
         case .finished(let code) where code == 0 && progress.dryRun: "Preview only · nothing was removed"
@@ -319,6 +332,30 @@ private struct RunActivity: View {
                     .transition(.blurFade)
             }
             .animation(Motion.quick, value: activity)
+            if case .finished = phase, let spaceBefore, let spaceAfter {
+                HStack(spacing: 8) {
+                    Image(systemName: "externaldrive").font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.secondaryText)
+                    Text("Mac free space").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                    Spacer()
+                    Text("\(spaceBefore.bytesText) → \(spaceAfter.bytesText)")
+                        .font(.system(size: 11.5, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(spaceAfter > spaceBefore ? Theme.accent : Theme.primaryText)
+                }
+                .help("Widmut’s cleanup total comes from its file scan. This separate before-and-after reading comes from macOS; other disk activity can also change it.")
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Mac available space before and after: \(spaceBefore.bytesText) to \(spaceAfter.bytesText)")
+                HStack(alignment: .center, spacing: 10) {
+                    Text(SpaceChangeSummary.text(cleanupTotal: progress.freed, before: spaceBefore, after: spaceAfter))
+                        .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    if spaceAfter <= spaceBefore {
+                        Button("Review storage", action: onReviewStorage)
+                            .buttonStyle(.pillSecondary).controlSize(.small)
+                    }
+                }
+            }
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {

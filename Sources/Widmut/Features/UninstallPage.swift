@@ -64,11 +64,17 @@ enum FolderSize {
     }
 }
 
+private enum UninstallSection: Hashable {
+    case apps, packages, leftovers
+}
+
 struct UninstallPage: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var catalog: AppCatalog
+    @ObservedObject var packages: HomebrewFormulaCatalog
     let leftovers: LeftoverStore
     @AppStorage("uninstall.showLeftovers") private var showLeftovers = false
+    @ViewState private var showPackages = false
     @ViewState private var query = ""
     @ViewState private var selected = Set<String>()
     @AppStorage("uninstall.sortBySize") private var sortBySize = true
@@ -86,11 +92,25 @@ struct UninstallPage: View {
     private var chosen: [InstalledApp] { catalog.apps.filter { selected.contains($0.path) } }
     private var chosenBytes: Int64 { chosen.compactMap(\.bytes).reduce(0, +) }
 
+    private var sectionSelection: Binding<UninstallSection> {
+        Binding(
+            get: { showLeftovers ? .leftovers : (showPackages ? .packages : .apps) },
+            set: { section in
+                withAnimation(Motion.quick) {
+                    showLeftovers = section == .leftovers
+                    showPackages = section == .packages
+                }
+            }
+        )
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            PillPicker(selection: $showLeftovers, options: [("Apps", false), ("Leftovers", true)])
+            PillPicker(selection: sectionSelection, options: [("Apps", .apps), ("Homebrew", .packages), ("Leftovers", .leftovers)])
             if showLeftovers {
-                LeftoversView(store: leftovers).transition(.opacity)
+                LeftoversView(store: leftovers) { showLeftovers = false }.transition(.opacity)
+            } else if showPackages {
+                HomebrewPackagesView(catalog: packages).transition(.opacity)
             } else {
                 installed.transition(.opacity)
             }
@@ -118,7 +138,9 @@ struct UninstallPage: View {
                 } else if catalog.loading {
                     skeleton
                 } else {
-                    EmptyState(symbol: "app.dashed", text: "No apps found.")
+                    EmptyState(symbol: "app.dashed", text: "No apps showed up yet",
+                               detail: "Refresh the list to check your Applications folders again.",
+                               actionTitle: "Refresh app list") { Task { await catalog.load() } }
                 }
             } else if visible.isEmpty {
                 EmptyState(symbol: "magnifyingglass", text: "No app matches “\(query)”.", actionTitle: "Clear search") { query = "" }
@@ -138,7 +160,12 @@ struct UninstallPage: View {
         .bottomBar(!selected.isEmpty) { actionBar }
         .confirmation($confirm)
         // Not `.task`: leaving the page must not cancel Widmut half way through the list.
-        .onAppear { if catalog.apps.isEmpty { Task { await catalog.load() } } }
+        .onAppear {
+            Task {
+                await leftovers.refreshIfAppsChanged()
+                await catalog.refreshIfStale()
+            }
+        }
     }
 
     /// Placeholder tiles while Widmut lists the apps (it takes a few seconds the first time).

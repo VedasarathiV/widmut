@@ -366,6 +366,7 @@ final class LeftoverStore: ObservableObject {
 
 struct LeftoversView: View {
     @ObservedObject var store: LeftoverStore
+    let showApps: () -> Void
     @ViewState private var selected = Set<String>()
     @ViewState private var confirm: ConfirmAction?
     @ViewState private var failed: [String] = []
@@ -395,7 +396,9 @@ struct LeftoversView: View {
             }
 
             if let leftovers = store.leftovers, leftovers.isEmpty {
-                EmptyState(symbol: "checkmark.seal", text: "No leftovers of removed apps.")
+                EmptyState(symbol: "checkmark.seal", text: "You're all clear",
+                           detail: "Widmut didn't find any safe leftovers from removed apps.",
+                           actionTitle: "Back to apps", action: showApps, glow: .ember)
             }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 360), spacing: 14)], spacing: 14) {
                 ForEach(all) { left in

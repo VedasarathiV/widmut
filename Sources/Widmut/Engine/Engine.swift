@@ -35,7 +35,7 @@ enum Mole {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "?"
     }
 
-    /// Environment for every Mole run: a predictable PATH and no inherited terminal quirks.
+    /// Environment for interactive commands: a predictable PATH and no inherited terminal quirks.
     static func environment(tty: Bool) -> [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin"
@@ -50,7 +50,7 @@ enum Mole {
 
     // MARK: - Process bookkeeping
 
-    /// Every Mole process the app started, so none outlives the app.
+    /// Every command process the app started, so none outlives the app.
     nonisolated(unsafe) private static var livePIDs = Set<pid_t>()
     private static let liveLock = NSLock()
 
@@ -63,7 +63,7 @@ enum Mole {
     }
     static func untrack(pid: pid_t) { liveLock.withLock { _ = livePIDs.remove(pid) } }
 
-    /// Stops every Mole process the app started, for good: Widmut is going away and nothing
+    /// Stops every command process the app started: Widmut is going away and nothing
     /// may keep running (or keep waiting at a prompt) without it. Interactive Mole scripts trap
     /// TERM and HUP, so whatever survives a short grace period is killed.
     static func terminateAll() {

@@ -1,8 +1,25 @@
+import AppKit
 import SwiftUI
 
+/// macOS only delivers these patterns on a Force Touch trackpad. Reserve them for meaningful
+/// choices and outcomes; ordinary navigation already has visual feedback.
+enum Haptics {
+    static func selection() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+    }
+
+    static func confirmation() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+    }
+
+    static func completion() {
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+    }
+}
+
 /// The last result of each scan, kept between launches in Widmut's own cache folder (the
-/// app's uninstaller removes it). Pages show it at once; a scan runs again only when the user
-/// asks or, in the background at launch, when the result is older than `staleAfter`.
+/// app's uninstaller removes it). Pages show it at once; the visible page refreshes the result
+/// when it is older than `staleAfter`.
 enum ResultCache {
     static let staleAfter: TimeInterval = 6 * 3600
     static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -40,6 +57,16 @@ enum ResultCache {
 
 /// Runs a Mole dry run with pipes and keeps the parsed result. The run belongs to the app,
 /// not to a page: leaving the page does not stop it, and the result is there on return.
+enum LiveReportThrottle {
+    static func interval(bufferBytes: Int) -> TimeInterval {
+        switch max(0, bufferBytes) {
+        case ..<(512 * 1_024): 0.35
+        case ..<(2 * 1_024 * 1_024): 0.75
+        default: 1.5
+        }
+    }
+}
+
 @MainActor
 final class Scan<Report>: ObservableObject {
     @Published private(set) var report: Report?
@@ -66,6 +93,7 @@ final class Scan<Report>: ObservableObject {
     /// one, so a finishing scan can never forget the scan that replaced it.
     private var run = 0
     private var buffer = ""
+    private var bufferBytes = 0
     private var lastParse = Date.distantPast
 
     /// `progressFile` is a file Mole rewrites with the path it is scanning (read only).
@@ -129,6 +157,8 @@ final class Scan<Report>: ObservableObject {
         section = ""
         status = ""
         buffer = ""
+        bufferBytes = 0
+        lastParse = .distantPast
         startedAt = Date()
         onBusyChange?(true)
         let watcher = progressFile.map(watch)
@@ -161,7 +191,9 @@ final class Scan<Report>: ObservableObject {
     }
 
     private func ingest(_ line: String) {
-        buffer += line + "\n"
+        buffer.append(contentsOf: line)
+        buffer.append("\n")
+        bufferBytes += line.utf8.count + 1
         let text = TerminalText.visible(line)
         if text.hasPrefix("➤") {
             section = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
@@ -169,8 +201,8 @@ final class Scan<Report>: ObservableObject {
             // With a progress file, that file alone says where Mole is (no flicker between two sources).
             status = Self.describe(text)
         }
-        // Re-parsing the whole output is cheap but not free; a few times a second is plenty.
-        if Date().timeIntervalSince(lastParse) > 0.35 {
+        // Keep small scans lively; parse a large growing report less often to protect UI responsiveness.
+        if Date().timeIntervalSince(lastParse) > LiveReportThrottle.interval(bufferBytes: bufferBytes) {
             lastParse = Date()
             live = parse(buffer)
         }
@@ -427,14 +459,21 @@ struct EmptyState: View {
     var detail: String = ""
     var actionTitle: String?
     var action: (() -> Void)?
+    var glow: Glow = .graphite
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: symbol).font(.system(size: 30, weight: .light))
-                .symbolEffect(.pulse, options: .repeating, isActive: symbol == "hourglass" && !Motion.reduced)
-            Text(text).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+            ZStack {
+                Circle().fill(glow.color.opacity(0.13))
+                Circle().strokeBorder(glow.color.opacity(0.26), lineWidth: 1).padding(3)
+                Image(systemName: symbol).font(.system(size: 25, weight: .regular)).foregroundStyle(glow.color)
+            }
+            .frame(width: 62, height: 62)
+            .shadow(color: glow.color.opacity(0.16), radius: 12)
+            .accessibilityHidden(true)
+            Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.90))
             if !detail.isEmpty {
-                Text(detail).font(.system(size: 12)).frame(maxWidth: 420).lineLimit(3)
+                Text(detail).font(.system(size: 12.5)).frame(maxWidth: 440).lineLimit(3)
             }
             if let actionTitle, let action {
                 Button(actionTitle, action: action).buttonStyle(.pillSecondary).padding(.top, 4)
@@ -474,7 +513,10 @@ struct SelectTile<Content: View>: View {
     @ViewState private var hover = false
 
     var body: some View {
-        Button(action: toggle) {
+        Button {
+            Haptics.selection()
+            toggle()
+        } label: {
             HStack(spacing: 12) {
                 // One flexible region, so a trailing column inside `content` lines up across tiles.
                 HStack(spacing: 12) { content }.frame(maxWidth: .infinity, alignment: .leading)
@@ -573,7 +615,10 @@ extension View {
     func confirmation(_ item: Binding<ConfirmAction?>) -> some View {
         alert(item.wrappedValue?.title ?? "", isPresented: Binding(get: { item.wrappedValue != nil },
                                                                      set: { if !$0 { item.wrappedValue = nil } })) {
-            Button(item.wrappedValue?.button ?? "OK", role: .destructive) { item.wrappedValue?.action() }
+            Button(item.wrappedValue?.button ?? "OK", role: .destructive) {
+                Haptics.confirmation()
+                item.wrappedValue?.action()
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(item.wrappedValue?.message ?? "")
