@@ -19,7 +19,7 @@ APP_VERSION="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$A
 MIN_OS="$(/usr/libexec/PlistBuddy -c 'Print LSMinimumSystemVersion' "$APP/Contents/Info.plist")"
 [[ "$IDENTIFIER" == "io.widmut.mac" ]] || { echo "Unexpected bundle identifier: $IDENTIFIER" >&2; exit 1; }
 [[ "$APP_VERSION" == "$VERSION" ]] || { echo "Bundle version $APP_VERSION does not match VERSION $VERSION" >&2; exit 1; }
-[[ "$MIN_OS" == "15.0" ]] || { echo "Unexpected minimum macOS version: $MIN_OS" >&2; exit 1; }
+[[ "$MIN_OS" == "14.0" ]] || { echo "Unexpected minimum macOS version: $MIN_OS" >&2; exit 1; }
 ARCHS="$(lipo -archs "$APP/Contents/MacOS/Widmut")"
 [[ " $ARCHS " == *' arm64 '* && " $ARCHS " == *' x86_64 '* ]] || {
     echo "Expected a universal arm64/x86_64 executable; got: $ARCHS" >&2

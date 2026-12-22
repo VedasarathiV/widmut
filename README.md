@@ -11,7 +11,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 
 <p>
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-2fa37a" alt="GPL-3.0 license" /></a>
-<a href="#requirements"><img src="https://img.shields.io/badge/macOS-15%2B-111?logo=apple" alt="macOS 15 or later" /></a>
+<a href="#requirements"><img src="https://img.shields.io/badge/macOS-14%2B-111?logo=apple" alt="macOS 14 or later" /></a>
 <a href="https://github.com/VedasarathiV/widmut/actions/workflows/ci.yml"><img src="https://github.com/VedasarathiV/widmut/actions/workflows/ci.yml/badge.svg?branch=main" alt="macOS CI" /></a>
 </p>
 
@@ -107,7 +107,7 @@ Xcode and package-manager cache estimates appear in Cleanup. Widmut can also inv
 ## Installation
 
 ### Requirements
-* macOS 15.0 or later
+* macOS 14.0 (Sonoma) or later
 * Intel or Apple Silicon Mac
 
 ### Install a release

@@ -29,7 +29,7 @@ cat > "$OUT/appcast.xml" <<XML
       <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
       <sparkle:version>$VERSION</sparkle:version>
       <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
-      <sparkle:minimumSystemVersion>15.0</sparkle:minimumSystemVersion>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
       <link>https://github.com/VedasarathiV/widmut/releases/tag/v$VERSION</link>
       <enclosure url="https://github.com/VedasarathiV/widmut/releases/download/v$VERSION/Widmut.zip"
                  type="application/octet-stream" $SIGNATURE />

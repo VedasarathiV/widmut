@@ -9,6 +9,10 @@ The local build is useful for development. A public release needs the following 
 
 Apple requires Developer ID signing and hardened runtime for software notarized for direct distribution. The `release.sh` script checks these credentials indirectly by running the signing, notarization, stapling, and Gatekeeper assessment commands. It builds artifacts but does not publish them.
 
+## Compatibility
+
+The app targets macOS 14.0 or later and ships as a universal arm64/x86_64 bundle. This covers Sonoma 14, Sequoia 15, Tahoe 26, and macOS 27 on compatible Apple silicon Macs. Intel users can install it on Intel-compatible macOS releases; macOS 27 itself requires Apple silicon.
+
 ## Local release build
 
 Install the Developer ID Application certificate in the login Keychain, create a notary profile with `xcrun notarytool store-credentials`, and make sure the Sparkle private key is available to `sign_update`. Then run:
