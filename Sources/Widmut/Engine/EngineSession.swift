@@ -142,13 +142,21 @@ final class MoleSession: ObservableObject, Identifiable {
     func cancel() {
         guard pid > 0, !isFinished else { return }
         write("\u{1B}")
-        Mole.signalTree(pid, SIGINT)
+        signalSession(SIGINT)
         for (delay, sig) in [(1.5, SIGTERM), (4.0, SIGKILL)] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, !self.isFinished else { return }
-                Mole.signalTree(self.pid, sig)
+                self.signalSession(sig)
             }
         }
+    }
+
+    /// `forkpty` gives Mole its own process group. Signal the group so a shell waiting on a
+    /// helper receives Stop too, then walk descendants as a fallback for helpers that detached.
+    private func signalSession(_ signal: Int32) {
+        guard pid > 0 else { return }
+        _ = kill(-pid, signal)
+        Mole.signalTree(pid, signal)
     }
 
     private func write(_ text: String) {
