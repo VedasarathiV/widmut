@@ -13,12 +13,14 @@ enum AutoCleanupTrigger: String, CaseIterable, Identifiable {
 }
 
 enum AutoCleanupSchedulePolicy {
+    static let weeklyInterval: TimeInterval = 7 * 24 * 60 * 60
+
     static func isDue(trigger: AutoCleanupTrigger, lastRun: TimeInterval, now: TimeInterval,
                       freeBytes: Int64?, thresholdGB: Double, force: Bool = false) -> Bool {
         if force { return true }
         switch trigger {
         case .weekly:
-            return lastRun > 0 && now - lastRun >= 7 * 24 * 60 * 60
+            return lastRun > 0 && now - lastRun >= weeklyInterval
         case .lowStorage:
             guard let freeBytes else { return false }
             let gigabytes = thresholdGB > 0 ? thresholdGB : 20
@@ -437,6 +439,7 @@ final class AutoCleanupScheduler: ObservableObject {
     static let categoriesKey = "safeAutoCleanup.categories"
     static let lastRunKey = "safeAutoCleanup.lastRun"
     static let lastMessageKey = "safeAutoCleanup.lastMessage"
+    static let lastMessageTriggerKey = "safeAutoCleanup.lastMessageTrigger"
     static let historyKey = "safeAutoCleanup.history"
     static let setupPromptedKey = "safeAutoCleanup.weeklySetupPrompted"
 
@@ -518,6 +521,8 @@ final class AutoCleanupScheduler: ObservableObject {
             // Weekly runs begin a week after opt-in. A low-space rule can run at the next check.
             defaults.set(trigger == .weekly ? Date().timeIntervalSince1970 : 0, forKey: Self.lastRunKey)
             defaults.set(true, forKey: Self.enabledKey)
+            defaults.set("", forKey: Self.lastMessageKey)
+            defaults.set("", forKey: Self.lastMessageTriggerKey)
             enabled = true
             await checkNow()
             return true
@@ -572,6 +577,7 @@ final class AutoCleanupScheduler: ObservableObject {
         defaults.set(AutoCleanupSchedulePolicy.retryAfterSkippedRun(at: now, skipped: !result.skipped.isEmpty),
                      forKey: "safeAutoCleanup.retryAfter")
         defaults.set(message, forKey: Self.lastMessageKey)
+        defaults.set(force ? "Manual run" : trigger.title, forKey: Self.lastMessageTriggerKey)
         if !result.removed.isEmpty || !result.failed.isEmpty || !result.skipped.isEmpty {
             await notify(message)
         }
@@ -603,6 +609,7 @@ final class AutoCleanupScheduler: ObservableObject {
         )
         append(record)
         defaults.set(message, forKey: Self.lastMessageKey)
+        defaults.set("Manual cleanup", forKey: Self.lastMessageTriggerKey)
         return record
     }
 

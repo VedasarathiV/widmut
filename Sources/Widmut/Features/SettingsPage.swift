@@ -50,6 +50,7 @@ struct SettingsPage: View {
     @AppStorage(AutoCleanupScheduler.thresholdKey) private var scheduledCleanupThreshold = 20.0
     @AppStorage(AutoCleanupScheduler.lastRunKey) private var scheduledCleanupLastRun = 0.0
     @AppStorage(AutoCleanupScheduler.lastMessageKey) private var scheduledCleanupLastMessage = ""
+    @AppStorage(AutoCleanupScheduler.lastMessageTriggerKey) private var scheduledCleanupLastMessageTrigger = ""
     @ViewState private var openAtLogin = SMAppService.mainApp.status == .enabled
     @ViewState private var storageAlertMessage: String?
     @ViewState private var autoCleanupMessage: String?
@@ -291,15 +292,22 @@ struct SettingsPage: View {
                 Text("Only the selected paths above are touched. Widmut checks for active related apps and open cache files, and skips a folder if it can’t verify it safely. Browser profiles, AI models, Trash, and project source folders are not included. Xcode build outputs will be regenerated when needed. Widmut must be running; enable Start Widmut at login to keep the schedule active.")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.tertiaryText)
 
-                if !scheduledCleanupLastMessage.isEmpty {
+                if !scheduledCleanupLastMessage.isEmpty &&
+                    (!scheduledCleanup || scheduledCleanupLastMessageTrigger == scheduledCleanupTriggerTitle) {
                     Label(scheduledCleanupLastMessage,
                           systemImage: scheduledCleanupLastMessage.contains("could not") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
-                if scheduledCleanupLastRun > 0 {
-                    Text("Last run \(Date(timeIntervalSince1970: scheduledCleanupLastRun).formatted(.relative(presentation: .named)))")
-                        .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                if scheduledCleanup {
+                    if scheduledCleanupTrigger == AutoCleanupTrigger.weekly.rawValue, scheduledCleanupLastRun > 0 {
+                        let nextRun = Date(timeIntervalSince1970: scheduledCleanupLastRun + AutoCleanupSchedulePolicy.weeklyInterval)
+                        Text("Next weekly cleanup \(nextRun.formatted(.relative(presentation: .named)))")
+                            .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                    } else if scheduledCleanupTrigger == AutoCleanupTrigger.lowStorage.rawValue {
+                        Text("Checks every five minutes; cleanup can run below \(Int(scheduledCleanupThreshold)) GB free.")
+                            .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                    }
                 }
                 if let autoCleanupMessage {
                     Text(autoCleanupMessage).font(.system(size: 11.5, weight: .medium))
@@ -312,6 +320,10 @@ struct SettingsPage: View {
 
     private var hasCurrentAutoCleanupPreview: Bool {
         autoCleanupPreview?.selected == selectedAutoCaches && !selectedAutoCaches.isEmpty
+    }
+
+    private var scheduledCleanupTriggerTitle: String {
+        (AutoCleanupTrigger(rawValue: scheduledCleanupTrigger) ?? .weekly).title
     }
 
     private func updateAutoCleanupSelection(_ cache: AutoCleanupCache, selected: Bool) {
