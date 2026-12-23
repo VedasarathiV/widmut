@@ -62,7 +62,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 * **Mac Checkup:** Flags sustained CPU load, high memory pressure, low storage, and high reported CPU temperature. Apple’s on-device model can explain measured findings when available; it never chooses or runs cleanup actions.
 * **Low Storage Alerts:** Optional threshold notifications while Widmut is running.
 * **Developer Cache Cleanup:** From Cleanup, preview and clear selected Xcode, npm, pip, Yarn, or Homebrew cache folders in a one-time run. Project folders and source files are not targets. Active tools, open files, or inconclusive safety checks cause a cache to be skipped.
-* **Scheduled Safe Cleanup:** Optionally schedule explicitly selected package-manager, Xcode, or browser caches weekly or when free space is low. Preview sizes first; scheduled cleanup stays off until you opt in.
+* **Scheduled Safe Cleanup:** On first launch, Widmut offers weekly setup for regenerable developer caches, shows the current size, and asks once before enabling it. A fresh install starts with the developer-cache preset; browser caches are not included. You can change the selection or choose a low-storage rule in Settings; cleanup stays off until you opt in.
 
 ---
 
@@ -88,6 +88,8 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 <summary><strong>How developer storage review works</strong></summary>
 
 Xcode and package-manager cache estimates appear in Cleanup. Widmut can also inventory Docker usage and host-allocated Colima/Lima VM files. Docker usage is checked when requested; VM disk limits are shown separately from bytes allocated on the Mac. Widmut does not remove VM files from this inventory.
+
+Colima profiles are matched to their Lima instance and backing disk, so a stopped profile still reports the storage it occupies on the host. If the active Docker context belongs to a stopped Colima profile, Widmut names that profile and explains how to retry after starting it.
 
 </details>
 
@@ -121,7 +123,7 @@ Widmut reads Ollama and LM Studio through their local services on this Mac. It d
 
 The Mac Checkup uses fixed measurements for warnings. On macOS 26 or later, when Apple’s on-device Foundation Model is available, it can summarize those findings locally. On earlier macOS versions, or when Apple Intelligence is unavailable, the measured warnings and next steps still work.
 
-One-time developer-cache cleanup is available from the Cleanup page and does not enable a schedule. Scheduled Safe Cleanup is off by default and requires notification permission. Preview the size and file count for selected caches first; Widmut permanently clears only those selected folders when its weekly or free-space rule is due. Homebrew’s cache location comes from `brew --cache`, so custom `HOMEBREW_CACHE` locations are respected; Widmut only targets its `downloads` subfolder. Package managers, browsers, and Xcode are checked before their caches are cleared and are skipped while active. Widmut also checks selected cache folders for open files with a four-second timeout, and skips the folder if macOS does not return a conclusive result or if its path changes during the check. Package downloads may need to be fetched again, and Xcode build outputs are regenerated when needed. Widmut checks while it is running; if it was closed, it checks again the next time it opens.
+One-time developer-cache cleanup is available from the Cleanup page and does not enable a schedule. On first launch, Widmut offers weekly setup for npm, pip, Yarn, Homebrew downloads, and Xcode build data when no prior cache selection exists, previews its current size, and asks once before enabling it. Browser caches are not selected. Scheduled Safe Cleanup requires notification permission and stays off until you opt in; the first weekly run is seven days later. You can change the selection or choose a low-storage rule in Settings. Widmut permanently clears only selected folders when the rule is due. Homebrew’s cache location comes from `brew --cache`, so custom `HOMEBREW_CACHE` locations are respected; Widmut only targets its `downloads` subfolder. Package managers, browsers, and Xcode are checked before their caches are cleared and are skipped while active. Widmut also checks selected cache folders for open files with a four-second timeout, and skips the folder if macOS does not return a conclusive result or if its path changes during the check. Package downloads may need to be fetched again, and Xcode build outputs are regenerated when needed. Widmut checks while it is running; if it was closed, it checks again the next time it opens.
 
 ### Building from Source
 

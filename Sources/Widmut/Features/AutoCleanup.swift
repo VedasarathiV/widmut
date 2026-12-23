@@ -40,6 +40,10 @@ enum AutoCleanupCache: String, CaseIterable, Identifiable, Sendable {
     case xcode
     case browsers
 
+    /// The first-run schedule is limited to regenerable developer/package caches. Browser
+    /// caches remain opt-in because clearing them can make sites load more slowly at first.
+    static let weeklyPreset: Set<AutoCleanupCache> = [.npm, .pip, .yarn, .homebrew, .xcode]
+
     static let developerCaches: [AutoCleanupCache] = [.npm, .pip, .yarn, .homebrew, .xcode]
 
     var id: String { rawValue }
@@ -434,6 +438,7 @@ final class AutoCleanupScheduler: ObservableObject {
     static let lastRunKey = "safeAutoCleanup.lastRun"
     static let lastMessageKey = "safeAutoCleanup.lastMessage"
     static let historyKey = "safeAutoCleanup.history"
+    static let setupPromptedKey = "safeAutoCleanup.weeklySetupPrompted"
 
     private let defaults = UserDefaults.standard
     private let center = UNUserNotificationCenter.current()
@@ -443,17 +448,33 @@ final class AutoCleanupScheduler: ObservableObject {
     @Published private(set) var enabled: Bool
     @Published private(set) var configuredCacheCount: Int
     @Published private(set) var history: [AutoCleanupHistoryRecord]
+    @Published private(set) var firstRunSetupPending: Bool
 
     init() {
-        enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
-        configuredCacheCount = (UserDefaults.standard.string(forKey: Self.categoriesKey) ?? "")
+        let defaults = UserDefaults.standard
+        let hasSavedSelection = defaults.object(forKey: Self.categoriesKey) != nil
+        if !hasSavedSelection {
+            defaults.set(AutoCleanupCache.weeklyPreset.map(\.rawValue).sorted().joined(separator: ","), forKey: Self.categoriesKey)
+        }
+        if !defaults.bool(forKey: Self.setupPromptedKey) && !defaults.bool(forKey: Self.enabledKey) {
+            defaults.set(AutoCleanupTrigger.weekly.rawValue, forKey: Self.triggerKey)
+        }
+        enabled = defaults.bool(forKey: Self.enabledKey)
+        configuredCacheCount = (defaults.string(forKey: Self.categoriesKey) ?? "")
             .split(separator: ",").compactMap { AutoCleanupCache(rawValue: String($0)) }.count
+        firstRunSetupPending = !defaults.bool(forKey: Self.enabledKey) && !defaults.bool(forKey: Self.setupPromptedKey)
         if let data = UserDefaults.standard.data(forKey: Self.historyKey),
            let records = try? JSONDecoder().decode([AutoCleanupHistoryRecord].self, from: data) {
             history = records
         } else {
             history = []
         }
+    }
+
+    func markFirstRunSetupPresented() {
+        guard firstRunSetupPending else { return }
+        defaults.set(true, forKey: Self.setupPromptedKey)
+        firstRunSetupPending = false
     }
 
     var selectedCaches: Set<AutoCleanupCache> {

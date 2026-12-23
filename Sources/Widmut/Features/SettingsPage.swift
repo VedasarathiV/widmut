@@ -197,7 +197,7 @@ struct SettingsPage: View {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Scheduled safe cleanup", systemImage: "calendar.badge.clock").cardTitle()
-                        Text("Choose temporary cache folders for a weekly or low-storage schedule. You can also run a one-time preview and cleanup from the Cleanup page. Package downloads may need to be fetched again; Xcode builds and browser pages may take longer to load afterward.")
+                        Text("Widmut suggests a weekly preset for regenerable developer caches on first launch. Review the selected folders before enabling a weekly or low-storage schedule; browser caches are not in the preset. You can also run a one-time preview and cleanup from the Cleanup page. Package downloads may need to be fetched again, and Xcode builds may take longer afterward.")
                             .caption().frame(maxWidth: 700, alignment: .leading)
                     }
                     Spacer(minLength: 8)

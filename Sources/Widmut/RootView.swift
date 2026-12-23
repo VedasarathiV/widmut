@@ -3,6 +3,8 @@ import SwiftUI
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @ViewState private var weeklySetupConfirm: ConfirmAction?
+    @ViewState private var startedWeeklySetup = false
 
     var body: some View {
         HStack(spacing: 0) {
@@ -54,6 +56,7 @@ struct RootView: View {
         .sheet(item: $model.session, onDismiss: model.sessionDismissed) { session in
             RunSheet(session: session)
         }
+        .confirmation($weeklySetupConfirm)
         .onAppear { [weak model] in
             guard let model else { return }
             model.openPage = { [weak model] page in
@@ -62,6 +65,39 @@ struct RootView: View {
                 NSApp.activate(ignoringOtherApps: true)
                 if let window = NSApp.widmutWindow { window.makeKeyAndOrderFront(nil) }
                 else { openWindow(id: "main") }
+            }
+            prepareWeeklyScheduleSetup(for: model)
+        }
+    }
+
+    private func prepareWeeklyScheduleSetup(for model: AppModel) {
+        guard !startedWeeklySetup, !AppModel.reviewMode,
+              model.autoCleanup.firstRunSetupPending else { return }
+        startedWeeklySetup = true
+        model.autoCleanup.markFirstRunSetupPresented()
+        let selected = model.autoCleanup.selectedCaches
+        guard !selected.isEmpty else { return }
+
+        Task { @MainActor in
+            let preview = await model.autoCleanup.preview(selected)
+            let names = AutoCleanupCache.allCases.filter(selected.contains).map(\.title).joined(separator: ", ")
+            let selectionCopy = selected == AutoCleanupCache.weeklyPreset
+                ? "The weekly preset includes \(names)."
+                : "The selected cache folders are \(names)."
+            weeklySetupConfirm = ConfirmAction(
+                title: "Set up weekly cache cleanup?",
+                message: "\(selectionCopy) Widmut found about \(preview.totalBytes.bytesText) across \(preview.totalFiles.formatted()) files. If you enable it, Widmut will check these selected cache folders once a week, including files added later. It runs only while Widmut is open and skips folders that appear to be in use. Package downloads may need to be fetched again, and Xcode builds may take longer afterward. The first run is in seven days.",
+                button: "Enable weekly cleanup"
+            ) {
+                Task {
+                    let enabled = await model.autoCleanup.enable()
+                    if !enabled {
+                        UserDefaults.standard.set(
+                            "Weekly cleanup stayed off because Widmut needs notification permission. You can enable it later in Settings.",
+                            forKey: AutoCleanupScheduler.lastMessageKey
+                        )
+                    }
+                }
             }
         }
     }
