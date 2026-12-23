@@ -343,10 +343,10 @@ struct ProductFlowTests {
         #expect(MacDiagnostics.findings(status: status, pressure: .normal, cpuHighFor: 0).isEmpty)
     }
 
-    @Test func cleanupResultSeparatesWidmutTotalFromMacFreeSpaceChange() {
+    @Test func cleanupResultSeparatesTrackedFileSizeFromMacFreeSpaceChange() {
         let increased = SpaceChangeSummary.text(cleanupTotal: 1_000_000_000,
                                                 before: 10_000_000_000, after: 10_500_000_000)
-        #expect(increased.contains("Widmut cleanup total: 1 GB"))
+        #expect(increased.contains("Tracked file size removed: 1 GB"))
         #expect(increased.contains("Mac free space rose by 500 MB"))
 
         let unchanged = SpaceChangeSummary.text(cleanupTotal: 750_000_000,
