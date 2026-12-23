@@ -53,7 +53,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 
 * **100% Free & Open Source:** Full GPL-3.0 license. No subscriptions, no ads, no telemetry, no tracking.
 * **Modern Pro Obsidian Design:** Solid dark surfaces with Solar Amber accents built entirely with native SwiftUI and SF Pro typography.
-* **Review Before Cleanup:** Widmut shows what an action changes. Files it can move safely go to the Trash; permanent model removal is labelled and confirmed separately.
+* **Review Before Cleanup:** Widmut previews actions before you confirm. Storage items go to the Trash; cache and AI model removal explain when deletion is permanent.
 * **Storage Clarity:** Interactive folder map, cleanup estimates, Trash guidance, and observed Mac free space before and after a run.
 * **Guided Space Recovery:** One read-only starting point for cleanup and storage scans, with separate estimates, clear safety notes, on-demand large-app sizing, and expandable Docker and VM storage review for developers.
 * **App Uninstaller & Leftover Cleaner:** Completely remove applications alongside their hidden Application Support, cache, and preference files.
@@ -61,7 +61,8 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 * **Live System Monitor:** Real-time menu bar and dashboard monitor for CPU, memory pressure, battery, network, and disk usage.
 * **Mac Checkup:** Flags sustained CPU load, high memory pressure, low storage, and high reported CPU temperature. Apple’s on-device model can explain measured findings when available; it never chooses or runs cleanup actions.
 * **Low Storage Alerts:** Optional threshold notifications while Widmut is running.
-* **Scheduled Safe Cleanup:** Preview cache sizes and file counts, then optionally schedule cleanup for explicitly selected npm, pip, Yarn, Homebrew, Xcode, and browser caches. It checks for active package managers and apps, probes cache folders for open files with a bounded timeout, and skips a folder when the check is inconclusive. It reports the latest run and never includes browser profiles, AI models, Trash, or project source folders.
+* **Developer Cache Cleanup:** From Cleanup, preview and clear selected Xcode, npm, pip, Yarn, or Homebrew cache folders in a one-time run. Project folders and source files are not targets. Active tools, open files, or inconclusive safety checks cause a cache to be skipped.
+* **Scheduled Safe Cleanup:** Optionally schedule explicitly selected package-manager, Xcode, or browser caches weekly or when free space is low. Preview sizes first; scheduled cleanup stays off until you opt in.
 
 ---
 
@@ -112,7 +113,7 @@ Xcode and package-manager cache estimates appear in Cleanup. Widmut can also inv
 
 ### Install a release
 
-Once a notarized release is published, download its signed `Widmut.dmg` from [GitHub Releases](https://github.com/VedasarathiV/widmut/releases), open it, and drag Widmut to Applications. Do not remove Gatekeeper quarantine with `xattr`.
+Download `Widmut.dmg` from [GitHub Releases](https://github.com/VedasarathiV/widmut/releases), open it, and drag Widmut to Applications. The free direct-download build is ad-hoc signed and not notarized, so macOS may ask you to approve first launch with **Control-click → Open** or **System Settings → Privacy & Security → Open Anyway**. Keep Gatekeeper enabled; do not remove quarantine with `xattr`.
 
 ### Local AI connections
 
@@ -120,7 +121,7 @@ Widmut reads Ollama and LM Studio through their local services on this Mac. It d
 
 The Mac Checkup uses fixed measurements for warnings. On macOS 26 or later, when Apple’s on-device Foundation Model is available, it can summarize those findings locally. On earlier macOS versions, or when Apple Intelligence is unavailable, the measured warnings and next steps still work.
 
-Scheduled Safe Cleanup is off by default and requires notification permission. Preview the size and file count for selected caches first; Widmut permanently clears only those selected folders when its weekly or free-space rule is due. Homebrew’s cache location comes from `brew --cache`, so custom `HOMEBREW_CACHE` locations are respected; Widmut only targets its `downloads` subfolder. Package managers, browsers, and Xcode are checked before their caches are cleared and are skipped while active. Widmut also checks selected cache folders for open files with a four-second timeout, and skips the folder if macOS does not return a conclusive result or if its path changes during the check. Package downloads may need to be fetched again, and Xcode build outputs are regenerated when needed. Widmut checks while it is running; if it was closed, it checks again the next time it opens.
+One-time developer-cache cleanup is available from the Cleanup page and does not enable a schedule. Scheduled Safe Cleanup is off by default and requires notification permission. Preview the size and file count for selected caches first; Widmut permanently clears only those selected folders when its weekly or free-space rule is due. Homebrew’s cache location comes from `brew --cache`, so custom `HOMEBREW_CACHE` locations are respected; Widmut only targets its `downloads` subfolder. Package managers, browsers, and Xcode are checked before their caches are cleared and are skipped while active. Widmut also checks selected cache folders for open files with a four-second timeout, and skips the folder if macOS does not return a conclusive result or if its path changes during the check. Package downloads may need to be fetched again, and Xcode build outputs are regenerated when needed. Widmut checks while it is running; if it was closed, it checks again the next time it opens.
 
 ### Building from Source
 
@@ -138,13 +139,13 @@ swift test
 ./scripts/bundle.sh
 ```
 
-The source build is ad hoc signed for local development. It is not the signed public release. See [release preparation](docs/RELEASE.md) for the Developer ID, notarization, and Sparkle update requirements.
+The source build is ad hoc signed. See [release preparation](docs/RELEASE.md) for the no-cost release path and the optional Developer ID notarization path.
 
 <a id="safety-and-privacy"></a>
 
 ### What Widmut can and cannot clean
 
-Widmut previews each supported action and keeps automation limited to explicitly selected cache folders. Removing an app or model can affect its data; review the named paths and confirmation before proceeding. Disk space may remain occupied by Trash, snapshots, or macOS-managed storage after a cleanup. CPU usage and temperature are measurements that Widmut can explain; they are not storage items and cannot be “cleared.”
+Widmut previews each supported action and keeps automation limited to explicitly selected cache folders. Developer cache cleanup permanently clears only the named generated cache folders after you review the preview and confirm; project sources are not selected. Removing an app or model can affect its data; review the named paths and confirmation before proceeding. Disk space may remain occupied by Trash, snapshots, or macOS-managed storage after a cleanup. CPU usage and temperature are measurements that Widmut can explain; they are not storage items and cannot be “cleared.”
 
 ---
 

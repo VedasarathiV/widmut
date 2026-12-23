@@ -50,6 +50,8 @@ struct CleanPage: View {
             .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.surface))
             .overlay(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).strokeBorder(Theme.hairline))
 
+            DeveloperCacheCleanupCard(scheduler: model.autoCleanup)
+
             if let report {
                 Notes(notes: report.notes.filter { !$0.contains("System caches need sudo") })
                 if report.sections.isEmpty, !scan.scanning {

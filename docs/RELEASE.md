@@ -1,19 +1,34 @@
 # Preparing a Widmut release
 
-The local build is useful for development. A public release needs the following pieces before it can be presented as a trusted Mac download:
+Widmut supports two direct-download paths. An ad-hoc signed release can be built and shared without a paid Apple Developer ID, though macOS may require the user to approve first launch. Apple Developer ID signing and notarization reduce that warning for users.
 
-1. A **Developer ID Application** signing identity from the Apple Developer account.
-2. A `notarytool` Keychain profile for the same developer team.
-3. The existing Sparkle EdDSA private key in the login Keychain. The public key is embedded in `Info.plist` by `scripts/bundle.sh`; keep a secure offline backup of the private key.
-4. A tested release build and the three matching GitHub release assets: `Widmut.dmg`, `Widmut.zip`, and `appcast.xml`.
+Both paths require the existing Sparkle EdDSA private key in the login Keychain. The public key is embedded in `Info.plist` by `scripts/bundle.sh`; keep a secure offline backup of the private key. Both paths also require matching `Widmut.dmg`, `Widmut.zip`, `appcast.xml`, and checksum assets.
 
-Apple requires Developer ID signing and hardened runtime for software notarized for direct distribution. The `release.sh` script checks these credentials indirectly by running the signing, notarization, stapling, and Gatekeeper assessment commands. It builds artifacts but does not publish them.
+Apple requires Developer ID signing and hardened runtime for software notarized for direct distribution. The `release.sh` script is the optional notarized path. It checks those credentials through the signing, notarization, stapling, and Gatekeeper assessment commands. It builds artifacts but does not publish them.
 
 ## Compatibility
 
 The app targets macOS 14.0 or later and ships as a universal arm64/x86_64 bundle. This covers Sonoma 14, Sequoia 15, Tahoe 26, and macOS 27 on compatible Apple silicon Macs. Intel users can install it on Intel-compatible macOS releases; macOS 27 itself requires Apple silicon.
 
 ## Local release build
+
+### No-cost ad-hoc build
+
+Use this path when a paid Apple Developer ID is unavailable. It builds a universal app with an ad-hoc code signature; it is not notarized, and users may have to approve Widmut in **System Settings → Privacy & Security → Open Anyway**. Keep Gatekeeper enabled. The first release made with the current Sparkle key requires manual installation for users who have an older build with the previous public key.
+
+```bash
+swift build
+./scripts/bundle.sh build
+./scripts/release-check.sh build/Widmut.app
+ditto -c -k --sequesterRsrc --keepParent build/Widmut.app build/Widmut.zip
+./scripts/dmg.sh build
+./scripts/appcast.sh build
+shasum -a 256 build/Widmut.dmg build/Widmut.zip build/appcast.xml > build/SHA256SUMS.txt
+```
+
+Publish the four generated assets together on a GitHub release tagged `v$(cat VERSION)`. The appcast ZIP signature must verify with the public key embedded by `scripts/bundle.sh`. Do not reuse a version number for changed binaries.
+
+### Notarized build
 
 Install the Developer ID Application certificate in the login Keychain, create a notary profile with `xcrun notarytool store-credentials`, and make sure the Sparkle private key is available to `sign_update`. Then run:
 

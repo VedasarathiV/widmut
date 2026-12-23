@@ -197,7 +197,7 @@ struct SettingsPage: View {
                 HStack(alignment: .top, spacing: 18) {
                     VStack(alignment: .leading, spacing: 6) {
                         Label("Scheduled safe cleanup", systemImage: "calendar.badge.clock").cardTitle()
-                        Text("Choose specific temporary cache folders for Widmut to remove automatically. Package downloads may need to be fetched again; Xcode builds and browser pages may take longer to load afterward.")
+                        Text("Choose temporary cache folders for a weekly or low-storage schedule. You can also run a one-time preview and cleanup from the Cleanup page. Package downloads may need to be fetched again; Xcode builds and browser pages may take longer to load afterward.")
                             .caption().frame(maxWidth: 700, alignment: .leading)
                     }
                     Spacer(minLength: 8)
@@ -284,8 +284,8 @@ struct SettingsPage: View {
                     }
 
                     Spacer()
-                    Button("Run selected cleanup now") { askToRunScheduledCleanupNow() }
-                        .buttonStyle(.pillSecondary).disabled(!scheduledCleanup || selectedAutoCaches.isEmpty || !hasCurrentAutoCleanupPreview)
+                    Button("Run selected cleanup now") { askToRunSelectedCleanupNow() }
+                        .buttonStyle(.pillSecondary).disabled(selectedAutoCaches.isEmpty || !hasCurrentAutoCleanupPreview)
                 }
 
                 Text("Only the selected paths above are touched. Widmut checks for active related apps and open cache files, and skips a folder if it can’t verify it safely. Browser profiles, AI models, Trash, and project source folders are not included. Xcode build outputs will be regenerated when needed. Widmut must be running; enable Start Widmut at login to keep the schedule active.")
@@ -364,7 +364,7 @@ struct SettingsPage: View {
         }
     }
 
-    private func askToRunScheduledCleanupNow() {
+    private func askToRunSelectedCleanupNow() {
         guard hasCurrentAutoCleanupPreview, let preview = autoCleanupPreview else {
             autoCleanupMessage = "Preview the selected caches before running cleanup."
             return
@@ -375,7 +375,14 @@ struct SettingsPage: View {
             message: "The preview found about \(preview.totalBytes.bytesText) across \(preview.totalFiles.formatted()) files. Widmut will permanently remove the selected cache folders (\(names)). Package downloads may need to be fetched again and Xcode build outputs will be regenerated. Widmut checks related apps and open cache files, then skips a folder if it can’t verify it safely.",
             button: "Clean caches"
         ) {
-            Task { await model.autoCleanup.checkNow(force: true) }
+            Task {
+                if let record = await model.autoCleanup.runSelectedOnce(selectedAutoCaches) {
+                    autoCleanupMessage = record.message
+                    autoCleanupPreview = nil
+                } else {
+                    autoCleanupMessage = "Another cache cleanup is already running. Try again when it finishes."
+                }
+            }
         }
     }
 

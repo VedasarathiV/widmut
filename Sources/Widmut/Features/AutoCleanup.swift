@@ -40,6 +40,8 @@ enum AutoCleanupCache: String, CaseIterable, Identifiable, Sendable {
     case xcode
     case browsers
 
+    static let developerCaches: [AutoCleanupCache] = [.npm, .pip, .yarn, .homebrew, .xcode]
+
     var id: String { rawValue }
     var title: String {
         switch self {
@@ -552,6 +554,35 @@ final class AutoCleanupScheduler: ObservableObject {
         if !result.removed.isEmpty || !result.failed.isEmpty || !result.skipped.isEmpty {
             await notify(message)
         }
+    }
+
+    /// Performs a user-requested one-time cleanup without enabling the background schedule.
+    /// The same active-process, open-file, and path-identity checks used by scheduled cleanup apply.
+    func runSelectedOnce(_ selected: Set<AutoCleanupCache>) async -> AutoCleanupHistoryRecord? {
+        guard !selected.isEmpty, !running else { return nil }
+        running = true
+        defer { running = false }
+
+        let before = DiskCapacity.available()
+        let home = FileManager.default.homeDirectoryForCurrentUser.standardizedFileURL
+        let result = await Task.detached(priority: .utility) {
+            let commands = AutoCleanupProcessProbe.activeCommands()
+            let brewRoot = selected.contains(.homebrew) ? AutoCleanupProcessProbe.homebrewCacheRoot() : nil
+            return AutoCleanupExecutor.run(selected: selected, home: home, activeCommands: commands,
+                                           homebrewCacheRoot: brewRoot)
+        }.value
+        let after = DiskCapacity.available()
+        let delta = before.flatMap { old in after.map { $0 - old } }
+        let message = Self.message(for: result, freeSpaceChange: delta)
+        let record = AutoCleanupHistoryRecord(
+            id: UUID(), date: Date(), trigger: "Manual cleanup",
+            selected: AutoCleanupCache.allCases.filter(selected.contains).map(\.title),
+            removed: result.removed, skipped: result.skipped, failed: result.failed,
+            freeBefore: before, freeAfter: after, message: message
+        )
+        append(record)
+        defaults.set(message, forKey: Self.lastMessageKey)
+        return record
     }
 
     private func append(_ record: AutoCleanupHistoryRecord) {

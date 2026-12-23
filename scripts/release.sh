@@ -41,5 +41,6 @@ xcrun stapler validate "$DMG"
 spctl --assess --type execute --verbose=2 "$APP"
 spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG"
 ./scripts/appcast.sh "$OUT"
+shasum -a 256 "$DMG" "$ZIP" "$OUT/appcast.xml" > "$OUT/SHA256SUMS.txt"
 
-echo "Ready to publish Widmut $VERSION from $OUT: Widmut.zip, Widmut.dmg, appcast.xml"
+echo "Ready to publish Widmut $VERSION from $OUT: Widmut.zip, Widmut.dmg, appcast.xml, SHA256SUMS.txt"
