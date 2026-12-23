@@ -418,7 +418,7 @@ enum SpaceChangeSummary {
     static func text(cleanupTotal: Int64, before: Int64, after: Int64) -> String {
         let change = after.subtractingReportingOverflow(before)
         let delta = change.overflow ? (after >= before ? Int64.max : Int64.min) : change.partialValue
-        let prefix = cleanupTotal > 0 ? "Widmut cleanup total: \(cleanupTotal.bytesText). " : ""
+        let prefix = cleanupTotal > 0 ? "Tracked file size removed: \(cleanupTotal.bytesText). " : ""
         if delta > 0 {
             return prefix + "Mac free space rose by \(delta.bytesText) during this run."
         }

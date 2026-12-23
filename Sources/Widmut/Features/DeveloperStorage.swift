@@ -39,6 +39,10 @@ enum DockerUsageParser {
 enum DockerStorageCommand {
     static func usageArguments() -> [String] { ["system", "df", "--format", "json"] }
     static func detailedUsageArguments() -> [String] { ["system", "df", "--verbose"] }
+    static func colimaStartArguments(profile: String) -> [String]? {
+        guard ColimaProfileParser.isSafeProfileName(profile) else { return nil }
+        return profile == "default" ? ["start"] : ["start", profile]
+    }
     /// Keeps the last 24 hours of cache and lets Docker retain its own active-cache protections.
     static func pruneBuildCacheArguments() -> [String] { ["builder", "prune", "--filter", "until=24h"] }
 
@@ -311,6 +315,10 @@ final class DeveloperStorageStore: ObservableObject {
     @Published private(set) var dockerRemovingImageID: String?
     @Published private(set) var dockerImageRemovalMessage: String?
     @Published private(set) var dockerImageRemovalFailed = false
+    @Published private(set) var dockerColimaProfileName: String?
+    @Published private(set) var dockerStartingProfile: String?
+    @Published private(set) var dockerStartMessage: String?
+    @Published private(set) var dockerStartFailed = false
     @Published private(set) var dockerRemovalHistory: [DockerImageRemovalHistoryRecord]
     @Published private(set) var colimaProfiles: [ColimaStorageProfile] = []
     @Published private(set) var colimaLoading = false
@@ -322,6 +330,7 @@ final class DeveloperStorageStore: ObservableObject {
     private var dockerTask: Task<Void, Never>?
     private var dockerDetailsTask: Task<Void, Never>?
     private var dockerImageRemovalTask: Task<Void, Never>?
+    private var dockerStartTask: Task<Void, Never>?
     private var colimaTask: Task<Void, Never>?
     private var limaTask: Task<Void, Never>?
 
@@ -343,6 +352,7 @@ final class DeveloperStorageStore: ObservableObject {
             dockerRows = result.rows
             dockerLocalContext = result.localContext
             dockerSocketPath = result.socketPath
+            dockerColimaProfileName = result.colimaProfileName
             dockerDetails = []
             dockerDetailsError = nil
             dockerDetailsLoaded = false
@@ -350,6 +360,31 @@ final class DeveloperStorageStore: ObservableObject {
             dockerCheckedAt = result.error == nil ? Date() : dockerCheckedAt
             dockerLoading = false
             dockerTask = nil
+        }
+    }
+
+    var stoppedActiveColimaProfile: String? {
+        guard let name = dockerColimaProfileName,
+              let profile = colimaProfiles.first(where: { $0.name == name }),
+              !profile.status.localizedCaseInsensitiveContains("running") else { return nil }
+        return name
+    }
+
+    func startActiveColima() {
+        guard dockerStartTask == nil, let profileName = stoppedActiveColimaProfile else { return }
+        dockerStartingProfile = profileName
+        dockerStartMessage = nil
+        dockerStartFailed = false
+        dockerStartTask = Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.startColima(profileName: profileName)
+            }.value
+            dockerStartingProfile = nil
+            dockerStartMessage = result.message
+            dockerStartFailed = !result.success
+            dockerStartTask = nil
+            refreshVirtualMachines()
+            if result.success { scanDocker() }
         }
     }
 
@@ -436,6 +471,7 @@ final class DeveloperStorageStore: ObservableObject {
         let rows: [DockerUsageRow]
         let localContext: Bool?
         let socketPath: String?
+        let colimaProfileName: String?
         let error: String?
     }
 
@@ -463,6 +499,11 @@ final class DeveloperStorageStore: ObservableObject {
         let available: Bool
     }
 
+    private struct ColimaStartScan: Sendable {
+        let success: Bool
+        let message: String
+    }
+
     private struct LimaScan: Sendable {
         let profiles: [LimaStorageProfile]
         let available: Bool
@@ -471,22 +512,40 @@ final class DeveloperStorageStore: ObservableObject {
 
     nonisolated private static func scanDocker() -> DockerScan {
         guard let docker = dockerExecutableURL() else {
-            return .init(rows: [], localContext: nil, socketPath: nil, error: "Docker CLI wasn’t found in PATH.")
+            return .init(rows: [], localContext: nil, socketPath: nil, colimaProfileName: nil,
+                         error: "Docker CLI wasn’t found in the standard macOS command paths.")
         }
         let context = activeDockerContextName(docker)
+        let colimaProfile = ProcessInfo.processInfo.environment["DOCKER_HOST"].flatMap { $0.isEmpty ? nil : $0 } == nil
+            ? context.flatMap(DockerStorageContext.colimaProfileName(for:)) : nil
         do {
             let output = try DeveloperStorageCommandRunner.capture(docker, arguments: DockerStorageCommand.usageArguments(), timeout: 30)
             let rows = DockerUsageParser.parse(output)
             guard !rows.isEmpty else {
-                return .init(rows: [], localContext: nil, socketPath: nil, error: "Docker returned no storage summary. Check that a Docker engine is available.")
+                return .init(rows: [], localContext: nil, socketPath: nil, colimaProfileName: colimaProfile,
+                             error: "Docker returned an empty storage summary. Check that the active engine is ready, then refresh.")
             }
             let endpoint = activeDockerEndpoint(docker, contextName: context)
             return .init(rows: rows, localContext: endpoint.map { DockerStorageCommand.isLocalEndpoint($0) },
-                         socketPath: DockerStorageCommand.localSocketPath(from: endpoint), error: nil)
+                         socketPath: DockerStorageCommand.localSocketPath(from: endpoint),
+                         colimaProfileName: colimaProfile, error: nil)
         } catch {
-            return .init(rows: [], localContext: nil, socketPath: nil,
+            return .init(rows: [], localContext: nil, socketPath: nil, colimaProfileName: colimaProfile,
                          error: colimaStoppedMessage(contextName: context)
-                            ?? "Docker engine couldn’t return its storage summary. Start the engine for the active context and try again.")
+                            ?? "Docker engine couldn’t return its storage summary: \(error.localizedDescription). Start the active engine and try again.")
+        }
+    }
+
+    nonisolated private static func startColima(profileName: String) -> ColimaStartScan {
+        guard let arguments = DockerStorageCommand.colimaStartArguments(profile: profileName),
+              let colima = executableURL(named: "colima") else {
+            return .init(success: false, message: "Colima could not be found in the standard macOS command paths.")
+        }
+        do {
+            _ = try DeveloperStorageCommandRunner.capture(colima, arguments: arguments, timeout: 180)
+            return .init(success: true, message: "Colima’s \(profileName) profile started. Widmut is checking Docker storage.")
+        } catch {
+            return .init(success: false, message: "Couldn’t start Colima’s \(profileName) profile: \(error.localizedDescription)")
         }
     }
 
@@ -574,7 +633,7 @@ final class DeveloperStorageStore: ObservableObject {
         -> (apiVersion: String, objects: [DockerStorageObject]) {
         let curl = URL(fileURLWithPath: "/usr/bin/curl")
         guard FileManager.default.isExecutableFile(atPath: curl.path) else {
-            throw DeveloperStorageError.commandFailed
+            throw DeveloperStorageError.commandFailed("curl isn’t available at /usr/bin/curl.")
         }
         guard let versionArguments = DockerStorageCommand.versionAPIArguments(socketPath: socketPath) else {
             throw DeveloperStorageError.invalidOutput
@@ -629,19 +688,24 @@ private enum DeveloperStorageCommandRunner {
         process.arguments = arguments
         process.environment = Mole.environment(tty: false)
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        let outputPipe = Pipe()
+        let errorPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = errorPipe
 
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
         try process.run()
         let pid = process.processIdentifier
         Mole.track(pid: pid)
-        nonisolated(unsafe) var data = Data()
+        nonisolated(unsafe) var output = Data()
+        nonisolated(unsafe) var diagnostics = Data()
         let reader = DispatchGroup()
         DispatchQueue.global(qos: .utility).async(group: reader) {
-            data = pipe.fileHandleForReading.readDataToEndOfFile()
+            output = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        }
+        DispatchQueue.global(qos: .utility).async(group: reader) {
+            diagnostics = errorPipe.fileHandleForReading.readDataToEndOfFile()
         }
 
         if exited.wait(timeout: .now() + timeout) == .timedOut {
@@ -656,14 +720,28 @@ private enum DeveloperStorageCommandRunner {
         }
         reader.wait()
         Mole.untrack(pid: pid)
-        guard process.terminationStatus == 0 else { throw DeveloperStorageError.commandFailed }
-        guard let text = String(data: data, encoding: .utf8) else { throw DeveloperStorageError.invalidOutput }
+        guard process.terminationStatus == 0 else {
+            let details = String(decoding: diagnostics.isEmpty ? output : diagnostics, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            throw DeveloperStorageError.commandFailed(details.isEmpty
+                ? "Command exited with status \(process.terminationStatus)."
+                : String(details.prefix(320)))
+        }
+        guard let text = String(data: output, encoding: .utf8) else { throw DeveloperStorageError.invalidOutput }
         return text
     }
 }
 
-private enum DeveloperStorageError: Error {
-    case timedOut, commandFailed, invalidOutput
+private enum DeveloperStorageError: LocalizedError {
+    case timedOut, commandFailed(String), invalidOutput
+
+    var errorDescription: String? {
+        switch self {
+        case .timedOut: "The command took too long to respond."
+        case .commandFailed(let details): details
+        case .invalidOutput: "The command returned data Widmut couldn’t read."
+        }
+    }
 }
 
 struct ContainerStorageCard: View {
@@ -699,7 +777,10 @@ struct ContainerStorageCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .confirmation($confirm)
         .sheet(isPresented: $showsDockerReview) { DockerStorageReviewSheet(store: store) }
-        .onAppear { store.refreshVirtualMachines() }
+        .onAppear {
+            store.refreshVirtualMachines()
+            store.scanDocker()
+        }
     }
 
     private var dockerSection: some View {
@@ -709,6 +790,18 @@ struct ContainerStorageCard: View {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Checking Docker storage…").caption() }
             } else if let error = store.dockerError {
                 Text(error).font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
+                if let profile = store.stoppedActiveColimaProfile {
+                    Button(store.dockerStartingProfile == profile ? "Starting Colima…" : "Start Colima") {
+                        askToStartColima(profile)
+                    }
+                    .buttonStyle(.pillSecondary)
+                    .disabled(store.dockerStartingProfile != nil)
+                }
+                if let message = store.dockerStartMessage {
+                    Text(message).font(.system(size: 10.5))
+                        .foregroundStyle(store.dockerStartFailed ? Theme.danger : Theme.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Try again") { store.scanDocker() }.buttonStyle(.pillSecondary)
             } else if store.dockerRows.isEmpty {
                 Text("Check the active Docker engine for images, containers, volumes, and build cache.")
@@ -858,6 +951,16 @@ struct ContainerStorageCard: View {
                               args: DockerStorageCommand.pruneBuildCacheArguments()) {
                 store.scanDocker()
             }
+        }
+    }
+
+    private func askToStartColima(_ profile: String) {
+        confirm = .init(
+            title: "Start Colima?",
+            message: "Widmut will start the existing ‘\(profile)’ VM using its saved CPU, memory, and disk settings. Startup can take a little while. No Docker data will be removed.",
+            button: "Start Colima"
+        ) {
+            store.startActiveColima()
         }
     }
 

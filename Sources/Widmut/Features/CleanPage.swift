@@ -84,7 +84,7 @@ struct CleanPage: View {
     private var detail: String {
         guard let report = scan.report else { return "Widmut previews everything first. Nothing is removed until you press Clean." }
         let tally = report.tally.map { $0 + ". " } ?? ""
-        return tally + "Files listed twice below are counted once."
+        return tally + "The listed size is an estimate; actual Mac free-space change can differ. Protected or in-use items may be skipped."
     }
 
     private var progress: String {
@@ -94,7 +94,7 @@ struct CleanPage: View {
     private func askToClean() {
         let size = (scan.report?.total.bytesText ?? "") + (scan.report?.potentialIsLowerBound == true ? "+" : "")
         confirm = .init(title: "Clean \(size)?",
-                        message: "Widmut removes the caches and logs listed here. Protected paths are skipped."
+                        message: "Widmut removes the eligible caches and logs listed here. This is an estimate of file sizes, not a promise that Mac free space will rise by the same amount. Protected or in-use items are skipped."
                             + (includeSystem ? " System caches need your administrator password." : ""),
                         button: "Clean") {
             model.run("Cleaning your Mac", ["clean"], plan: scan.report?.total,

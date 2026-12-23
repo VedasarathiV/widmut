@@ -210,7 +210,7 @@ struct QuickReply {
     }
 }
 
-/// A real run drawn as progress, not a terminal: how much is freed, what Mole is doing now,
+/// A real run drawn as progress, not a terminal: the tracked file size, what Mole is doing now,
 /// and each step as it finishes.
 private struct RunActivity: View {
     let progress: RunProgress
@@ -230,11 +230,10 @@ private struct RunActivity: View {
     private var showsBytes: Bool { planTotal != nil || progress.freed > 0 }
     /// Until something is freed the figure is what the run is about to free, not a zero.
     private var headline: (caption: String, value: Int64) {
-        if progress.dryRun { return ("Would free", progress.freed > 0 ? progress.freed : planTotal ?? 0) }
+        if progress.dryRun { return ("Estimated size", progress.freed > 0 ? progress.freed : planTotal ?? 0) }
         if idle { return ("Nothing removed", 0) }
-        // Only for a list of apps: Clean frees from its first step, so its total would drop at once.
-        if progress.freed == 0, !finished, !progress.planned.isEmpty, let planTotal { return ("To free", planTotal) }
-        return (finished ? "Freed" : "Freed so far", progress.freed)
+        if progress.freed == 0, !finished, !progress.planned.isEmpty, let planTotal { return ("Planned file size", planTotal) }
+        return (finished ? "Tracked file size" : "Tracked size so far", progress.freed)
     }
     private var finished: Bool { if case .finished = phase { return true }; return false }
     private var working: Bool { phase == .running }
@@ -256,7 +255,7 @@ private struct RunActivity: View {
         case .finished(let code) where code == 0 && progress.dryRun: "Preview only · nothing was removed"
         case .finished(let code) where code == 0:
             idle ? "Nothing was changed"
-                : showsBytes ? "Freed \(progress.freed.bytesText) · \(count(done.count))" : "\(count(done.count)) done"
+                : showsBytes ? "Tracked \(progress.freed.bytesText) · \(count(done.count))" : "\(count(done.count)) done"
         case .finished(let code): code == 130 || code == 143 ? "Stopped" : "Widmut stopped early"
         }
     }
@@ -277,7 +276,7 @@ private struct RunActivity: View {
         "\(n) \(progress.planned.isEmpty ? "step" : "app")\(n == 1 ? "" : "s")"
     }
 
-    /// Freed against the plan; else items of the "[2/5]" counter. Full once Mole is done.
+    /// Tracked file size against the plan; else items of the "[2/5]" counter. Full once Mole is done.
     private var fraction: Double? {
         if phase == .finished(0) { return idle ? 0 : 1 }
         // Uninstall frees nothing until each app is gone, so its "[2/5]" counter says more than the bytes.

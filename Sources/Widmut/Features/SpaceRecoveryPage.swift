@@ -108,10 +108,10 @@ struct SpaceRecoveryPage: View {
             title: "Temporary files",
             eyebrow: clean.scanning ? "Checking cleanup categories…" : clean.error != nil ? "This scan needs another try" : "Caches and logs",
             value: clean.scanning ? "Checking" : report == nil ? "Not checked yet" : bytes > 0
-                ? "Potential: \(bytes.bytesText)\(report?.potentialIsLowerBound == true ? "+" : "")" : "Nothing to clean",
+                ? "Estimated: \(bytes.bytesText)\(report?.potentialIsLowerBound == true ? "+" : "")" : "Nothing to clean",
             detail: clean.scanning
                 ? clean.status.isEmpty ? "Widmut is checking its supported cleanup categories." : clean.status
-                : clean.error ?? (report?.tally.map { "\($0) found in supported categories. Preview the list before cleaning." }
+                : clean.error ?? (report?.tally.map { "\($0) found in supported categories. Preview them first; actual free-space change can differ." }
                     ?? "Preview supported caches and logs before deciding what to remove."),
             status: clean.scanning ? "Scanning" : report == nil ? "Ready" : "Preview available",
             statusColor: clean.scanning ? Glow.blue.color : clean.error == nil ? Theme.accent : Theme.danger,
