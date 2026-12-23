@@ -11,8 +11,6 @@ int64_t UAFDownloadedBytes(NSString *assetSet, NSError *_Nullable *_Nullable err
 // The asset service's own inventory of installed assets, with their sizes.
 // Nil when the interface is missing.
 NSDictionary *_Nullable UAFInformation(NSError *_Nullable *_Nullable error);
-// Total bytes of present on-device assets according to UAF inventory.
-int64_t UAFTotalPresentAssetBytes(void);
 // All installed asset set names present on this Mac.
 NSArray<NSString *> *UAFAllModelSets(void);
 // Asks the asset service to remove the downloaded models of these sets.

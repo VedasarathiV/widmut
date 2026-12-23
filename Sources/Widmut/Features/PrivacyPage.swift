@@ -446,6 +446,7 @@ enum AppleIntelligence {
     static let modelFolders = [
         "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_GenerativeModels",
         "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_Visual",
+        "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_CodeLM",
         "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_Overrides",
     ]
 
@@ -453,38 +454,107 @@ enum AppleIntelligence {
         "com.apple.modelcatalog",
         "com.apple.MobileAsset.UAF.FM.Visual",
         "com.apple.MobileAsset.UAF.FM.CodeLM",
+        "com.apple.MobileAsset.UAF.FM.Overrides",
         "com.apple.MobileAsset.UAF.Photos.MagicCleanup",
         "com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive",
     ]
 
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.AppleIntelligence-Settings.extension")!
 
-    /// Total bytes of on-device Apple Intelligence models, using Apple's UnifiedAssetFramework
-    /// service first, then falling back to filesystem checks.
-    static func modelBytes() -> Int64? {
-        let bytes = UAFTotalPresentAssetBytes()
-        if bytes > 0 { return bytes }
+    struct StorageSnapshot: Equatable, Sendable {
+        let bytes: Int64?
+        let isEstimate: Bool
+        let inventoryAvailable: Bool
+        let purgeTargets: [String]
+
+        var purgeableSetCount: Int { purgeTargets.count }
+
+        var canRequestPurge: Bool {
+            (bytes ?? 0) > 0 && !purgeTargets.isEmpty
+        }
+    }
+
+    private final class StorageSnapshotGate: @unchecked Sendable {
+        private let continuation: CheckedContinuation<StorageSnapshot?, Never>
+        private let lock = NSLock()
+        private var isFinished = false
+
+        init(_ continuation: CheckedContinuation<StorageSnapshot?, Never>) {
+            self.continuation = continuation
+        }
+
+        func finish(_ value: StorageSnapshot?) {
+            lock.lock()
+            guard !isFinished else { lock.unlock(); return }
+            isFinished = true
+            lock.unlock()
+            continuation.resume(returning: value)
+        }
+    }
+
+    static func purgeTargets(from availableSets: Set<String>) -> [String] {
+        modelSets.filter(availableSets.contains)
+    }
+
+    /// Total bytes of on-device Apple Intelligence models, using per-set status from Apple's
+    /// asset service first, then falling back to filesystem checks for the known model folders.
+    static func storageSnapshot() -> StorageSnapshot {
+        let availableSets = Set(UAFAllModelSets())
+        let purgeTargets = purgeTargets(from: availableSets)
+        let measured = purgeTargets.map { UAFDownloadedBytes($0, nil) }.filter { $0 >= 0 }
+        if !measured.isEmpty {
+            let bytes = measured.reduce(Int64(0), +)
+            return .init(bytes: bytes, isEstimate: false,
+                         inventoryAvailable: !availableSets.isEmpty, purgeTargets: purgeTargets)
+        }
         let present = modelFolders.filter { FileManager.default.fileExists(atPath: $0) }
-        guard !present.isEmpty else { return nil }
+        guard !present.isEmpty else {
+            return .init(bytes: nil, isEstimate: false,
+                         inventoryAvailable: !availableSets.isEmpty, purgeTargets: purgeTargets)
+        }
         let fbytes = present.map { FolderSize.of($0) }.reduce(0, +)
-        return fbytes > 0 ? fbytes : nil
+        return .init(bytes: fbytes > 0 ? fbytes : nil, isEstimate: true,
+                     inventoryAvailable: !availableSets.isEmpty, purgeTargets: purgeTargets)
+    }
+
+    /// The private inventory call can hang on some macOS versions. Bound the wait so the card
+    /// always leaves its checking state and never blocks the main thread.
+    static func storageSnapshot(timeout: TimeInterval) async -> StorageSnapshot? {
+        await withCheckedContinuation { continuation in
+            let gate = StorageSnapshotGate(continuation)
+            DispatchQueue.global(qos: .utility).async {
+                gate.finish(storageSnapshot())
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                gate.finish(nil)
+            }
+        }
     }
 
     /// Asks Apple's asset service (com.apple.siri.uaf.subscription.service) via XPC to purge
-    /// and reset the downloaded models.
-    static func purgeModels(completion: @escaping (Result<Void, Error>) -> Void) {
-        guard UAFLoad() else {
-            completion(.failure(NSError(domain: "Widmut", code: 1, userInfo: [NSLocalizedDescriptionKey: "Apple Asset Service unavailable"])))
-            return
-        }
-        let sets = UAFAllModelSets()
-        let toPurge = sets.isEmpty ? modelSets : sets
-        UAFResetAssetSets(toPurge) { error in
-            DispatchQueue.main.async {
-                if let error {
-                    completion(.failure(error))
-                } else {
-                    completion(.success(()))
+    /// only model sets that appear in Apple's current inventory and Widmut's narrow allowlist.
+    static func purgeModels(completion: @escaping (Result<Int, Error>) -> Void) {
+        Task {
+            guard UAFLoad() else {
+                DispatchQueue.main.async { completion(.failure(AppleIntelligenceError.inventoryUnavailable)) }
+                return
+            }
+            guard let snapshot = await storageSnapshot(timeout: 12) else {
+                DispatchQueue.main.async { completion(.failure(AppleIntelligenceError.inventoryUnavailable)) }
+                return
+            }
+            guard snapshot.canRequestPurge else {
+                DispatchQueue.main.async { completion(.failure(AppleIntelligenceError.noSafeTargets)) }
+                return
+            }
+            let targets = snapshot.purgeTargets
+            UAFResetAssetSets(targets) { error in
+                DispatchQueue.main.async {
+                    if let error {
+                        completion(.failure(error))
+                    } else {
+                        completion(.success(targets.count))
+                    }
                 }
             }
         }
@@ -561,6 +631,20 @@ enum AppleIntelligence {
             .appendingPathComponent("Downloads/Widmut-Disable-Apple-Intelligence.mobileconfig")
         try data.write(to: file)
         return file
+    }
+}
+
+private enum AppleIntelligenceError: LocalizedError {
+    case inventoryUnavailable
+    case noSafeTargets
+
+    var errorDescription: String? {
+        switch self {
+        case .inventoryUnavailable:
+            "Apple’s model inventory is unavailable. Widmut sent no purge request."
+        case .noSafeTargets:
+            "Apple did not identify any supported model assets to purge. Widmut sent no purge request."
+        }
     }
 }
 

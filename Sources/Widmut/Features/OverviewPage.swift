@@ -429,18 +429,32 @@ struct LeftoversQuickAction: View {
 struct AIQuickAction: View {
     @ObservedObject var store: LocalAIStore
     let action: () -> Void
-    @ViewState private var bytes: Int64?
+    @ViewState private var appleStorage: AppleIntelligence.StorageSnapshot?
+    @ViewState private var checkedAppleStorage = false
 
     var body: some View {
-        let total = (bytes ?? 0) + store.models.reduce(Int64(0)) { $0 + $1.size }
+        let localBytes = store.models.reduce(Int64(0)) { $0 + $1.size }
+        let total = (appleStorage?.bytes ?? 0) + localBytes
+        let checking = !checkedAppleStorage || store.scanning
+        let value = checking ? "Checking…" : appleStorage?.bytes == nil ? "Size unavailable"
+            : total == 0 ? "None found" : total.bytesText
         return QuickAction(title: "AI models",
-                           value: bytes == nil || store.scanning ? "Checking…" : (total == 0 ? "None found" : total.bytesText),
-                           detail: "Apple, Ollama & LM Studio · review", busy: bytes == nil || store.scanning,
+                           value: value,
+                           detail: checking ? "Checking Apple and local models"
+                               : appleStorage?.bytes == nil ? "Apple size unavailable · local review"
+                               : "Apple, Ollama & LM Studio · review",
+                           busy: checking,
                            glow: .ember, action: action)
             .task {
-                guard !AppModel.reviewMode else { return }
+                guard !AppModel.reviewMode else {
+                    checkedAppleStorage = true
+                    return
+                }
                 await store.refreshIfStale()
-                if bytes == nil { bytes = await Task.detached { AppleIntelligence.modelBytes() ?? 0 }.value }
+                if !checkedAppleStorage {
+                    appleStorage = await AppleIntelligence.storageSnapshot(timeout: 12)
+                    checkedAppleStorage = true
+                }
             }
     }
 }

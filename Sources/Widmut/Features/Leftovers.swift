@@ -113,9 +113,9 @@ enum LeftoverScanner {
     nonisolated static func protectedPatterns() -> [String]? {
         let url = ConfigList.whitelist.url
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        guard (try? String(contentsOf: url, encoding: .utf8)) != nil else { return nil }
+        guard let entries = try? ConfigList.whitelist.read() else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
-        return ConfigList.whitelist.read().map {
+        return entries.map {
             var p = ($0.replacingOccurrences(of: "${HOME}", with: home).replacingOccurrences(of: "$HOME", with: home)
                      as NSString).expandingTildeInPath
             while p.count > 1, p.hasSuffix("/") { p.removeLast() }

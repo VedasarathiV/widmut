@@ -19,18 +19,20 @@ struct ConfigList {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(path)
     }
 
-    func read() -> [String] {
-        ((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+    func read() throws -> [String] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        return try String(contentsOf: url, encoding: .utf8)
             .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("#") }
     }
 
-    func write(_ entries: [String]) {
-        let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+    func write(_ entries: [String]) throws {
+        let text = FileManager.default.fileExists(atPath: url.path)
+            ? try String(contentsOf: url, encoding: .utf8) : ""
         let comments = text.split(separator: "\n", omittingEmptySubsequences: false).filter { $0.hasPrefix("#") }
         let body = (comments.map(String.init) + (comments.isEmpty ? [] : [""]) + entries).joined(separator: "\n") + "\n"
-        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? body.write(to: url, atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try body.write(to: url, atomically: true, encoding: .utf8)
     }
 }
 
@@ -52,6 +54,8 @@ struct SettingsPage: View {
     @AppStorage(AutoCleanupScheduler.lastMessageKey) private var scheduledCleanupLastMessage = ""
     @AppStorage(AutoCleanupScheduler.lastMessageTriggerKey) private var scheduledCleanupLastMessageTrigger = ""
     @ViewState private var openAtLogin = SMAppService.mainApp.status == .enabled
+    @ViewState private var loginMessage: String?
+    @ViewState private var whitelistMessage: String?
     @ViewState private var storageAlertMessage: String?
     @ViewState private var autoCleanupMessage: String?
     @ViewState private var selectedAutoCaches = Set<AutoCleanupCache>()
@@ -63,7 +67,14 @@ struct SettingsPage: View {
         VStack(alignment: .leading, spacing: 18) {
             PathListCard(title: "Protected paths",
                          caption: "Cleanup and Speed Up never touch these. Wildcards like * work.",
-                         glow: .sage, entries: $whitelist) { ConfigList.whitelist.write($0) }
+                         glow: .sage, entries: $whitelist, saveError: $whitelistMessage) { paths in
+                do {
+                    try ConfigList.whitelist.write(paths)
+                    return nil
+                } catch {
+                    return error.localizedDescription
+                }
+            }
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(alignment: .top, spacing: 18) {
@@ -122,18 +133,24 @@ struct SettingsPage: View {
                             .frame(maxWidth: 520, alignment: .leading)
                     }
                     Spacer()
-                    Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 10) {
-                        GridRow {
-                            Text("Offer to clean up").font(.system(size: 13))
-                            Toggle("Offer to clean up", isOn: $offerLeftovers).labelsHidden()
+                    VStack(alignment: .trailing, spacing: 5) {
+                        Grid(alignment: .trailing, horizontalSpacing: 12, verticalSpacing: 10) {
+                            GridRow {
+                                Text("Offer to clean up").font(.system(size: 13))
+                                Toggle("Offer to clean up", isOn: $offerLeftovers).labelsHidden()
+                            }
+                            GridRow {
+                                Text("Show in menu bar").font(.system(size: 13))
+                                Toggle("Show in menu bar", isOn: $showInMenuBar).labelsHidden()
+                            }
+                            GridRow {
+                                Text("Start Widmut at login").font(.system(size: 13))
+                                Toggle("Start Widmut at login", isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin)).labelsHidden()
+                            }
                         }
-                        GridRow {
-                            Text("Show in menu bar").font(.system(size: 13))
-                            Toggle("Show in menu bar", isOn: $showInMenuBar).labelsHidden()
-                        }
-                        GridRow {
-                            Text("Start Widmut at login").font(.system(size: 13))
-                            Toggle("Start Widmut at login", isOn: Binding(get: { openAtLogin }, set: setOpenAtLogin)).labelsHidden()
+                        if let loginMessage {
+                            Text(loginMessage).font(.system(size: 10.5)).foregroundStyle(Theme.secondaryText)
+                                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: 240, alignment: .trailing)
                         }
                     }
                     .toggleStyle(.switch).controlSize(.small)
@@ -186,7 +203,12 @@ struct SettingsPage: View {
         }
         .confirmation($autoCleanupConfirm)
         .task {
-            whitelist = ConfigList.whitelist.read()
+            do {
+                whitelist = try ConfigList.whitelist.read()
+                whitelistMessage = nil
+            } catch {
+                whitelistMessage = "Couldn’t read the saved protected paths: \(error.localizedDescription)"
+            }
             selectedAutoCaches = model.autoCleanup.selectedCaches
             await checkTouchID()
         }
@@ -399,7 +421,16 @@ struct SettingsPage: View {
     }
 
     private func setOpenAtLogin(_ on: Bool) {
-        try? on ? SMAppService.mainApp.register() : SMAppService.mainApp.unregister()
+        do {
+            if on { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            let actual = SMAppService.mainApp.status == .enabled
+            openAtLogin = actual
+            loginMessage = actual == on ? nil : "macOS didn’t update the login setting. Check System Settings → General → Login Items."
+        } catch {
+            openAtLogin = SMAppService.mainApp.status == .enabled
+            loginMessage = "Couldn’t update the login setting: \(error.localizedDescription)"
+        }
         openAtLogin = SMAppService.mainApp.status == .enabled
     }
 
@@ -416,7 +447,8 @@ private struct PathListCard: View {
     var warning = ""
     let glow: Glow
     @Binding var entries: [String]
-    let save: ([String]) -> Void
+    @Binding var saveError: String?
+    let save: ([String]) -> String?
     @ViewState private var draft = ""
 
     var body: some View {
@@ -427,6 +459,11 @@ private struct PathListCard: View {
                 if !warning.isEmpty {
                     Label(warning, systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 11.5)).foregroundStyle(.orange)
+                }
+                if let saveError {
+                    Label("Couldn’t update protected paths: \(saveError)", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.danger)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 HStack {
                     TextField("Add a path", text: $draft)
@@ -446,8 +483,9 @@ private struct PathListCard: View {
                                 .font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
                             Spacer()
                             Button {
-                                withAnimation(Motion.quick) { entries.removeAll { $0 == entry } }
-                                save(entries)
+                                var next = entries
+                                next.removeAll { $0 == entry }
+                                update(next)
                             } label: {
                                 Image(systemName: "minus.circle.fill").frame(width: 24, height: 24).contentShape(Rectangle())
                             }
@@ -468,9 +506,9 @@ private struct PathListCard: View {
     private func add() {
         let path = draft.trimmingCharacters(in: .whitespaces)
         guard !path.isEmpty, !entries.contains(path) else { return }
-        withAnimation(Motion.quick) { entries.append(path) }
-        save(entries)
-        draft = ""
+        var next = entries
+        next.append(path)
+        if update(next) { draft = "" }
     }
 
     private func choose() {
@@ -484,5 +522,16 @@ private struct PathListCard: View {
                 add()
             }
         }
+    }
+
+    @discardableResult
+    private func update(_ next: [String]) -> Bool {
+        if let error = save(next) {
+            saveError = error
+            return false
+        }
+        withAnimation(Motion.quick) { entries = next }
+        saveError = nil
+        return true
     }
 }

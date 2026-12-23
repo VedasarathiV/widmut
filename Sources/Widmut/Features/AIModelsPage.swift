@@ -295,7 +295,7 @@ struct AIModelsPage: View {
     @ObservedObject var localAI: LocalAIStore
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 12) {
             summary
             AppleModelsCard()
             provider(.ollama)
@@ -314,8 +314,8 @@ struct AIModelsPage: View {
     private var summary: some View {
         let total = localAI.models.reduce(Int64(0)) { $0 + $1.size }
         let loaded = localAI.models.filter(\.isLoaded).count
-        return GlowCard(glow: .violet, style: .rim, padding: 22) {
-            VStack(alignment: .leading, spacing: 12) {
+        return GlowCard(glow: .violet, style: .rim, padding: 16) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 5) {
                         Text("Your AI models").cardTitle()
@@ -346,8 +346,8 @@ struct AIModelsPage: View {
         let online = provider == .ollama ? localAI.ollamaOnline : localAI.lmStudioOnline
         let note = provider == .ollama ? localAI.ollamaNote : localAI.lmStudioNote
         let models = localAI.models.filter { $0.provider == provider }
-        GlowCard(glow: provider == .ollama ? .sage : .blue, style: .plain, padding: 20) {
-            VStack(alignment: .leading, spacing: 12) {
+        GlowCard(glow: provider == .ollama ? .sage : .blue, style: .plain, padding: 16) {
+            VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 9) {
                     Image(systemName: provider.icon).font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(provider == .ollama ? Glow.sage.color : Glow.blue.color)
@@ -366,7 +366,7 @@ struct AIModelsPage: View {
                 if online && models.isEmpty {
                     EmptyState(symbol: "shippingbox", text: "No models found", detail: "Download a model in \(provider.title), then refresh Widmut to see its disk and memory use.",
                                actionTitle: "Open \(provider.title)") { openProvider(provider) }
-                        .frame(minHeight: 148)
+                        .frame(minHeight: 92)
                 } else if !models.isEmpty {
                     VStack(spacing: 0) {
                         ForEach(models) { model in modelRow(model) }
@@ -458,76 +458,146 @@ struct AIModelsPage: View {
 }
 
 private struct AppleModelsCard: View {
-    @ViewState private var models: Int64?
+    @ViewState private var storage: AppleIntelligence.StorageSnapshot?
+    @ViewState private var isCheckingModels = true
     @ViewState private var confirm: ConfirmAction?
     @ViewState private var actionMessage: String?
+    @ViewState private var actionIsError = false
     @ViewState private var isPurging = false
 
     var body: some View {
-        GlowCard(glow: .ember, style: .rim, padding: 22) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .top, spacing: 16) {
-                    Image(systemName: "brain.head.profile").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Glow.ember.color).padding(.top, 2)
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Text("Apple Intelligence").cardTitle()
-                            if let models {
-                                Tag(text: models == 0 ? "No models found" : "\(models.bytesText) on disk", color: Glow.ember.color)
-                            } else {
-                                Tag(text: "Checking model storage…", color: Theme.tertiaryText)
-                            }
-                        }
-                        Text(appleDescription).caption().frame(maxWidth: 660, alignment: .leading)
-                    }
-                    Spacer(minLength: 8)
-                }
-                HStack(spacing: 8) {
-                    Spacer(minLength: 0)
-                    Button(isPurging ? "Purge requested…" : "Purge models") { askToPurgeModels() }
-                        .buttonStyle(.pillDanger).disabled(isPurging)
+        GlowCard(glow: .ember, style: .rim, padding: 16) {
+            VStack(alignment: .leading, spacing: 9) {
+                header
+                Rectangle().fill(Theme.hairline).frame(height: 1)
+                HStack(spacing: 7) {
+                    Button(isPurging ? "Sending…" : "Purge models") { askToPurgeModels() }
+                        .buttonStyle(.pillDanger).disabled(!canPurge)
                     Button("Prepare disable profile") { createDisableProfile() }
                         .buttonStyle(.pillSecondary)
                         .help("Creates a profile for you to review and install in System Settings. Widmut does not install it.")
-                    Button("Settings") { NSWorkspace.shared.open(AppleIntelligence.settingsURL) }.buttonStyle(.pillSecondary)
+                    if !AppModel.reviewMode && !isCheckingModels && storage?.bytes == nil {
+                        Button("Check again") { Task { await refreshSize() } }
+                            .buttonStyle(.pillSecondary)
+                    }
+                    Spacer(minLength: 0)
                 }
-                if let actionMessage {
-                    Label(actionMessage, systemImage: actionMessage.hasPrefix("Couldn’t") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(actionMessage.hasPrefix("Couldn’t") ? Theme.danger : Theme.accent)
-                        .textSelection(.enabled)
-                }
+                actionFeedback
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .confirmation($confirm)
-        .task { if !AppModel.reviewMode { await refreshSize() } }
+        .task {
+            if AppModel.reviewMode {
+                isCheckingModels = false
+            } else {
+                await refreshSize()
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "brain.head.profile").font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Glow.ember.color).frame(width: 22).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Text("Apple Intelligence").cardTitle()
+                    storageTag
+                }
+                Text(appleDescription).caption().fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 8)
+            Button("Settings") { NSWorkspace.shared.open(AppleIntelligence.settingsURL) }
+                .buttonStyle(.pillSecondary)
+        }
+    }
+
+    private var storageTag: some View {
+        Tag(text: storageStatusTitle, color: storage?.bytes == nil ? Theme.tertiaryText : Glow.ember.color)
+    }
+
+    @ViewBuilder private var actionFeedback: some View {
+        if let actionMessage {
+            HStack(spacing: 8) {
+                Label(actionMessage, systemImage: actionIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(actionIsError ? Theme.danger : Theme.accent)
+                    .textSelection(.enabled)
+                Spacer(minLength: 4)
+                if actionIsError {
+                    Button("Check again") {
+                        self.actionMessage = nil
+                        actionIsError = false
+                        Task { await refreshSize() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.accent)
+                }
+            }
+            .padding(.leading, 34)
+        }
+    }
+
+    private var canPurge: Bool {
+        guard !isPurging, !isCheckingModels, !actionIsError, let storage else { return false }
+        return storage.canRequestPurge
+    }
+
+    private var storageStatusTitle: String {
+        if isCheckingModels { return "Checking…" }
+        guard let storage, let bytes = storage.bytes else { return "Size unavailable" }
+        if bytes == 0 { return "No supported assets" }
+        let amount = bytes.bytesText + (storage.isEstimate ? " estimated" : "")
+        return "\(amount) on disk"
     }
 
     private var appleDescription: String {
-        if models == 0 { return "No Apple Intelligence model assets were found. macOS may download them again when you turn Apple Intelligence features on." }
-        if models == nil { return "Widmut couldn’t confirm the model size. You can still ask Apple’s asset service to purge its model assets; macOS may download them again later." }
-        return "Purge Apple’s on-device model assets. This does not turn off Apple Intelligence, and macOS can download models again when features need them. The profile option is separate and requires your review in System Settings."
+        if isCheckingModels { return "Checking the Apple model inventory and on-disk size." }
+        guard let storage else {
+            return "Widmut couldn’t read Apple’s model inventory. Purging is paused until it can identify supported model sets safely."
+        }
+        guard let bytes = storage.bytes else {
+            return storage.inventoryAvailable
+                ? "Apple reported model sets, but Widmut couldn’t confirm their size. Purging is paused until the assets can be verified."
+                : "Apple didn’t provide a readable model inventory. Widmut won’t send a broad purge request; you can manage Apple Intelligence in Settings."
+        }
+        if bytes == 0 {
+            return "Widmut couldn’t find downloaded assets for the supported model sets. macOS may download them again when a feature needs them."
+        }
+        guard storage.purgeableSetCount > 0 else {
+            return "Widmut measured model storage, but Apple’s current inventory didn’t identify supported sets to purge. No purge action is available."
+        }
+        return "Widmut can ask Apple to purge \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s"). macOS manages when their files are removed and may download them again."
     }
 
     private func refreshSize() async {
-        models = await Task.detached { AppleIntelligence.modelBytes() }.value
+        isCheckingModels = true
+        let result = await AppleIntelligence.storageSnapshot(timeout: 12)
+        storage = result
+        isCheckingModels = false
     }
 
     private func askToPurgeModels() {
-        let size = models.map { $0.bytesText } ?? "an unknown amount of"
+        guard let storage, storage.canRequestPurge else { return }
+        let size = storage.bytes?.bytesText ?? "an unknown amount of"
         confirm = .init(title: "Purge Apple Intelligence models?",
-                        message: "Widmut will ask Apple’s asset service to purge its on-device model assets (\(size)). Apple Intelligence may download them again when its features need them. This does not change your Apple Intelligence settings.",
+                        message: "Widmut will ask Apple’s asset service to purge \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s") (about \(size)). macOS manages when space is reclaimed and may download assets again. This does not change your Apple Intelligence settings.",
                         button: "Purge models") {
             isPurging = true
             AppleIntelligence.purgeModels { result in
                 isPurging = false
                 switch result {
-                case .success: actionMessage = "Apple’s purge request was sent. Checking available model storage again…"
-                case .failure(let error): actionMessage = "Couldn’t send the purge request: \(error.localizedDescription)"
+                case .success(let count):
+                    actionIsError = false
+                    actionMessage = "Apple accepted a request for \(count) supported model set\(count == 1 ? "" : "s"). Checking storage again…"
+                case .failure(let error):
+                    actionIsError = true
+                    actionMessage = "Apple’s service returned an error. Checking storage; this response doesn’t confirm whether assets changed. \(error.localizedDescription)"
                 }
                 Task {
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                    try? await Task.sleep(for: .seconds(2))
                     await refreshSize()
                 }
             }
@@ -537,9 +607,11 @@ private struct AppleModelsCard: View {
     private func createDisableProfile() {
         do {
             let url = try AppleIntelligence.generateDisableProfile()
+            actionIsError = false
             actionMessage = "Profile prepared at \(url.lastPathComponent). Review and install it in System Settings → General → Device Management. Remove it there to undo."
             NSWorkspace.shared.open(url)
         } catch {
+            actionIsError = true
             actionMessage = "Couldn’t prepare the profile: \(error.localizedDescription)"
         }
     }

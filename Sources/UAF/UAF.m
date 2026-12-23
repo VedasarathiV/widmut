@@ -93,38 +93,19 @@ void UAFResetAssetSets(NSArray<NSString *> *assetSets, void (^completion)(NSErro
   // A proxy answers every selector, so check the interface's protocol instead.
   SEL operation = @selector(operationWithConfig:completion:);
   Protocol *protocol = connection.remoteObjectInterface.protocol;
-  if (protocol_getMethodDescription(protocol, operation, YES, YES).name == NULL &&
-      protocol_getMethodDescription(protocol, operation, NO, YES).name == NULL) {
+  if (protocol == NULL ||
+      (protocol_getMethodDescription(protocol, operation, YES, YES).name == NULL &&
+       protocol_getMethodDescription(protocol, operation, NO, YES).name == NULL)) {
     finish(UAFError(@"asset service does not accept operations"));
     return;
   }
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
+                 dispatch_get_main_queue(), ^{
+                   finish(UAFError(@"Apple’s asset service did not respond within 30 seconds"));
+                 });
   id proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *e) { finish(e); }];
   [proxy operationWithConfig:@{@"Operation" : @"ResetAssetSets", @"AssetSets" : [assetSets copy]}
                   completion:^(NSError *e) { finish(e); }];
-}
-
-int64_t UAFTotalPresentAssetBytes(void) {
-  if (!UAFLoad()) return 0;
-  NSError *error = nil;
-  NSDictionary *info = UAFInformation(&error);
-  if (!info) return 0;
-  NSArray *assets = info[@"SystemAssets"];
-  if (!assets || ![assets isKindOfClass:[NSArray class]]) return 0;
-  int64_t total = 0;
-  for (NSDictionary *asset in assets) {
-    if (![asset isKindOfClass:[NSDictionary class]]) continue;
-    NSNumber *present = asset[@"isPresentOnDevice"];
-    if (present && [present boolValue]) {
-      NSDictionary *meta = asset[@"metadata"];
-      if ([meta isKindOfClass:[NSDictionary class]]) {
-        id size = meta[@"com.apple.UnifiedAssetFramework.UnarchivedSize"] ?: meta[@"_UnarchivedSize"];
-        if (size) {
-          total += [size longLongValue];
-        }
-      }
-    }
-  }
-  return total;
 }
 
 NSArray<NSString *> *UAFAllModelSets(void) {
@@ -137,21 +118,7 @@ NSArray<NSString *> *UAFAllModelSets(void) {
       return setIds.allKeys;
     }
   }
-  return @[
-    @"com.apple.modelcatalog",
-    @"com.apple.MobileAsset.UAF.FM.Visual",
-    @"com.apple.MobileAsset.UAF.FM.Overrides",
-    @"com.apple.MobileAsset.UAF.Photos.MagicCleanup",
-    @"com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive",
-    @"com.apple.summarizationkit",
-    @"com.apple.siri.understanding",
-    @"com.apple.siri.understanding.nl.overrides",
-    @"com.apple.siri.dialog",
-    @"com.apple.siri.tts",
-    @"com.apple.if.planner",
-    @"com.apple.if.planner.overrides",
-    @"com.apple.linguisticdata",
-    @"com.apple.TKModelMessages",
-    @"com.apple.MobileAsset.UAF.Shortcuts.Generator"
-  ];
+  // Never guess asset identifiers. ResetAssetSets treats an omitted or empty set as a broad
+  // request, and guessed names can target unrelated system assets.
+  return @[];
 }

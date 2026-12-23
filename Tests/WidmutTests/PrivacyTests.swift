@@ -52,4 +52,28 @@ struct PrivacyTests {
             #expect(path.hasPrefix("/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_"))
         }
     }
+
+    @Test func applePurgeOnlyTargetsAllowlistedSetsInTheLiveInventory() {
+        let available: Set<String> = [
+            "com.apple.modelcatalog",
+            "com.apple.siri.tts",
+            "com.apple.MobileAsset.UAF.FM.CodeLM",
+            "com.apple.MobileAsset.UAF.FM.Overrides"
+        ]
+        #expect(AppleIntelligence.purgeTargets(from: available) == [
+            "com.apple.modelcatalog",
+            "com.apple.MobileAsset.UAF.FM.CodeLM",
+            "com.apple.MobileAsset.UAF.FM.Overrides"
+        ])
+        #expect(AppleIntelligence.purgeTargets(from: []).isEmpty)
+    }
+
+    @Test func applePurgeRequiresKnownStorageAndSupportedTargets() {
+        #expect(!AppleIntelligence.StorageSnapshot(bytes: 10, isEstimate: false,
+                                                   inventoryAvailable: true, purgeTargets: []).canRequestPurge)
+        #expect(!AppleIntelligence.StorageSnapshot(bytes: nil, isEstimate: false,
+                                                   inventoryAvailable: false, purgeTargets: ["com.apple.modelcatalog"]).canRequestPurge)
+        #expect(AppleIntelligence.StorageSnapshot(bytes: 10, isEstimate: false,
+                                                  inventoryAvailable: true, purgeTargets: ["com.apple.modelcatalog"]).canRequestPurge)
+    }
 }
