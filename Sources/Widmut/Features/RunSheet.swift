@@ -9,6 +9,17 @@ struct RunSheet: View {
     @ViewState private var showLog = false
     @FocusState private var passwordFocused: Bool
 
+    private var progress: RunProgress {
+        RunProgress.parse(lines: session.lines, live: session.live)
+    }
+
+    private var hasPartialResult: Bool {
+        guard case .finished(let code) = session.phase else { return false }
+        let interrupted = code == 130 || code == 143
+        if interrupted { return progress.completedCount > 0 }
+        return progress.completedCount > 0 && (code != 0 || progress.failedCount > 0)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             HStack(alignment: .top) {
@@ -29,7 +40,7 @@ struct RunSheet: View {
                 if showLog {
                     log
                 } else {
-                    RunActivity(progress: RunProgress.parse(lines: session.lines, live: session.live),
+                    RunActivity(progress: progress,
                                 plan: session.plan, glow: glowForState, phase: session.phase,
                                 spaceBefore: session.availableBefore, spaceAfter: session.availableAfter,
                                 onReviewStorage: {
@@ -64,7 +75,8 @@ struct RunSheet: View {
         .background(Theme.background)
         .animation(Motion.spring, value: session.phase)
         .onChange(of: session.phase) { _, phase in
-            if case let .finished(code) = phase, code == 0, session.runsMole {
+            if case let .finished(code) = phase, session.runsMole,
+               code == 0 || hasPartialResult {
                 Haptics.completion()
             }
         }
@@ -141,13 +153,30 @@ struct RunSheet: View {
         case .running: "Working…"
         case .needsPassword: "Waiting for your password"
         case .needsAnswer: "Waiting for you"
-        case .finished(let code): code == 0 ? "Finished" : code == 130 || code == 143 ? "Stopped" : "Widmut stopped with code \(code)"
+        case .finished(let code) where code == 130 || code == 143:
+            progress.completedCount > 0 ? "Stopped · \(progress.completedCount) completed" : "Stopped"
+        case .finished where hasPartialResult:
+            partialResultText
+        case .finished(let code) where code != 0:
+            "Couldn’t finish (exit code \(code))"
+        case .finished where progress.failedCount > 0:
+            progress.completedCount > 0 ? "Finished · some items need attention" : "Items need attention"
+        case .finished:
+            "Finished"
         }
+    }
+
+    private var partialResultText: String {
+        progress.failedCount > 0
+            ? "Partly completed · \(progress.completedCount) done, \(progress.failedCount) failed"
+            : "Partly completed · \(progress.completedCount) done"
     }
 
     private var orbState: Orb.State {
         switch session.phase {
-        case .finished(let code): code == 0 ? .done : .failed
+        case .finished where hasPartialResult: .partial
+        case .finished(let code) where code == 0 && progress.failedCount == 0: .done
+        case .finished: .failed
         case .running: .working
         default: .waiting
         }
@@ -156,6 +185,7 @@ struct RunSheet: View {
     private var glowForState: Glow {
         switch orbState {
         case .done: .lime
+        case .partial: .ember
         case .failed: .ember
         case .waiting: .violet
         case .working: .blue
@@ -253,10 +283,20 @@ private struct RunActivity: View {
         case .needsPassword: "Waiting for your password"
         case .needsAnswer: progress.review.isEmpty ? "Waiting for your answer" : "Check what Widmut will remove, then confirm"
         case .finished(let code) where code == 0 && progress.dryRun: "Preview only · nothing was removed"
-        case .finished(let code) where code == 0:
+        case .finished(let code) where code == 130 || code == 143:
+            done.isEmpty ? "Stopped" : "Stopped · \(count(done.count)) completed"
+        case .finished(let code) where code != 0 && !done.isEmpty:
+            progress.failedCount > 0
+                ? "Partly completed · \(count(done.count)) done, \(progress.failedCount) failed"
+                : "Partly completed · \(count(done.count)) done"
+        case .finished(let code) where code == 0 && progress.failedCount == 0:
             idle ? "Nothing was changed"
                 : showsBytes ? "Tracked \(progress.freed.bytesText) · \(count(done.count))" : "\(count(done.count)) done"
-        case .finished(let code): code == 130 || code == 143 ? "Stopped" : "Widmut stopped early"
+        case .finished(let code) where code == 0 && !done.isEmpty:
+            "Partly completed · \(count(done.count)) done, \(progress.failedCount) failed"
+        case .finished(let code) where code == 0:
+            "Items need attention"
+        case .finished(let code): "Couldn’t finish (exit code \(code))"
         }
     }
 
@@ -266,7 +306,10 @@ private struct RunActivity: View {
         case .running: nil
         case .needsPassword: "lock.fill"
         case .needsAnswer: "questionmark"
+        case .finished(let code) where code == 0 && progress.failedCount > 0: "exclamationmark.circle.fill"
         case .finished(let code) where code == 0: progress.dryRun ? "eye" : idle ? "minus" : "checkmark"
+        case .finished(let code) where (code == 130 || code == 143) && !done.isEmpty: "stop.circle.fill"
+        case .finished(let code) where code != 0 && !done.isEmpty: "exclamationmark.circle.fill"
         case .finished: "exclamationmark"
         }
     }
@@ -278,7 +321,13 @@ private struct RunActivity: View {
 
     /// Tracked file size against the plan; else items of the "[2/5]" counter. Full once Mole is done.
     private var fraction: Double? {
-        if phase == .finished(0) { return idle ? 0 : 1 }
+        if phase == .finished(0) {
+            if progress.failedCount > 0 {
+                let recorded = progress.completedCount + progress.failedCount
+                return recorded > 0 ? Double(progress.completedCount) / Double(recorded) : 0
+            }
+            return idle ? 0 : 1
+        }
         // Uninstall frees nothing until each app is gone, so its "[2/5]" counter says more than the bytes.
         if let plan = planTotal, plan > 0, progress.freed > 0 || progress.position == nil { return min(Double(progress.freed) / Double(plan), 1) }
         if let pos = progress.position, pos.of > 0 { return Double(pos.at - (progress.positionDone ? 0 : 1)) / Double(pos.of) }
@@ -541,7 +590,7 @@ private struct LogLine: View {
 
 /// A breathing orb that shows the state of the run.
 struct Orb: View {
-    enum State { case working, waiting, done, failed }
+    enum State { case working, waiting, done, partial, failed }
     let state: State
     @ViewState private var pulse = false
 
@@ -552,6 +601,7 @@ struct Orb: View {
                                          center: .init(x: 0.35, y: 0.3), startRadius: 1, endRadius: 30))
                 .overlay(Circle().strokeBorder(.white.opacity(0.4)))
             if state == .done { Image(systemName: "checkmark").font(.system(size: 18, weight: .bold)).foregroundStyle(.black) }
+            if state == .partial { Image(systemName: "exclamationmark").font(.system(size: 18, weight: .bold)).foregroundStyle(.black) }
             if state == .failed { Image(systemName: "exclamationmark").font(.system(size: 18, weight: .bold)).foregroundStyle(.black) }
         }
         .animation(Motion.spring, value: state)
@@ -561,7 +611,7 @@ struct Orb: View {
         }
         // A finished run stops breathing, so the open sheet costs nothing while it waits for Done.
         .onChange(of: state) { _, state in
-            if state == .done || state == .failed { withAnimation(.easeOut(duration: 0.4)) { pulse = false } }
+            if state == .done || state == .partial || state == .failed { withAnimation(.easeOut(duration: 0.4)) { pulse = false } }
         }
         .accessibilityElement()
         .accessibilityLabel(accessibilityText)
@@ -572,6 +622,7 @@ struct Orb: View {
         case .working: "Working"
         case .waiting: "Waiting for you"
         case .done: "Finished"
+        case .partial: "Partly completed"
         case .failed: "Stopped"
         }
     }
@@ -581,6 +632,7 @@ struct Orb: View {
         case .working: Glow.blue.color
         case .waiting: Glow.violet.color
         case .done: Theme.accent
+        case .partial: Glow.ember.color
         case .failed: Theme.danger
         }
     }

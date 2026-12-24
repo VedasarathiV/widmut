@@ -238,6 +238,9 @@ struct RunProgress: Equatable {
     /// Mole's own total from its closing summary ("freed 576.3MB", "Tracked cleanup: 1.2GB").
     var summaryBytes: Int64?
 
+    var completedCount: Int { steps.filter { $0.kind == .done }.count }
+    var failedCount: Int { steps.filter { $0.kind == .failed }.count }
+
     var freed: Int64 {
         summaryBytes ?? steps.filter { $0.kind == .done }.compactMap(\.bytes).reduce(0) { $0.addingReportingOverflow($1).overflow ? .max : $0 + $1 }
     }

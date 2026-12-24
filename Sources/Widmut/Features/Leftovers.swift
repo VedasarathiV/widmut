@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// What apps that are gone left in ~/Library: folders and files named after their bundle id.
-struct Leftover: Identifiable, Hashable {
+struct Leftover: Identifiable, Hashable, Sendable {
     enum Kind: String { case cache = "Cache", logs = "Logs", state = "Window state", web = "Web data", data = "App data", settings = "Settings" }
-    struct Item: Hashable { let path: String; let kind: Kind; let bytes: Int64 }
+    struct Item: Hashable, Sendable { let path: String; let kind: Kind; let bytes: Int64 }
 
     var id: String { bundleID }
     let bundleID: String
@@ -54,6 +54,11 @@ struct Leftover: Identifiable, Hashable {
 /// data); an app's data and settings only when that very app is in the Trash, which proves whose
 /// they are. A vendor with any app still installed keeps everything: helpers share its prefix.
 enum LeftoverScanner {
+    enum Outcome: Sendable {
+        case completed([Leftover])
+        case unavailable(String)
+    }
+
     static let places: [(String, Leftover.Kind)] = [
         ("Library/Caches", .cache), ("Library/Logs", .logs), ("Library/Saved Application State", .state),
         ("Library/HTTPStorages", .web), ("Library/WebKit", .web),
@@ -86,7 +91,7 @@ enum LeftoverScanner {
     /// Whether removing `path` would touch a protected entry: the entry itself, a folder above it,
     /// or anything inside it (`~/x/com.foo/keep.db` protects `~/x/com.foo`). As in Mole, `*` also
     /// crosses folders.
-    nonisolated static func isProtected(_ path: String, by patterns: [String]) -> Bool {
+    nonisolated static func isProtected(_ path: String, by patterns: [String]) -> Bool? {
         guard !patterns.isEmpty else { return false }
         func matches(_ s: String) -> Bool { patterns.contains { fnmatch($0, s, 0) == 0 } }
         var up = path
@@ -103,7 +108,11 @@ enum LeftoverScanner {
             let fixed = String(p.prefix { !"*?[".contains($0) })
             return fixed.count < p.count && path.hasPrefix(fixed)
         }
-        guard !globs.isEmpty, let inside = FileManager.default.enumerator(atPath: path) else { return false }
+        guard !globs.isEmpty else { return false }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) else { return nil }
+        guard isDirectory.boolValue else { return false }
+        guard let inside = FileManager.default.enumerator(atPath: path) else { return nil }
         for case let sub as String in inside where globs.contains(where: { fnmatch($0, path + "/" + sub, 0) == 0 }) { return true }
         return false
     }
@@ -126,7 +135,7 @@ enum LeftoverScanner {
     /// The ids Mole's own `should_protect_data` keeps (Authy, YubiKey, developer tools, input
     /// methods, VPNs…), asked from the bundled Mole so both always agree. nil if Mole could not
     /// answer, and then nothing is offered.
-    nonisolated static func protectedByMole(_ ids: [String]) -> Set<String>? {
+    nonisolated static func protectedByMole(_ ids: [String], timeout: TimeInterval = 15) -> Set<String>? {
         guard !ids.isEmpty else { return [] }
         let script = #"source "$1/lib/core/app_protection.sh" || exit 3; declare -F should_protect_data >/dev/null || exit 4; shift; for id in "$@"; do should_protect_data "$id" && echo "$id"; done; echo __done__"#
         let p = Process()
@@ -136,9 +145,28 @@ enum LeftoverScanner {
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        p.terminationHandler = { _ in exited.signal() }
         guard (try? p.run()) != nil else { return nil }
-        let data = out.fileHandleForReading.readDataToEndOfFile()
-        p.waitUntilExit()
+        let pid = p.processIdentifier
+        Mole.track(pid: pid)
+        nonisolated(unsafe) var data = Data()
+        let reader = DispatchGroup()
+        DispatchQueue.global(qos: .utility).async(group: reader) {
+            data = out.fileHandleForReading.readDataToEndOfFile()
+        }
+        if exited.wait(timeout: .now() + timeout) == .timedOut {
+            Mole.signalTree(pid, SIGTERM)
+            if exited.wait(timeout: .now() + 1) == .timedOut {
+                Mole.signalTree(pid, SIGKILL)
+                _ = exited.wait(timeout: .now() + 1)
+            }
+            reader.wait()
+            Mole.untrack(pid: pid)
+            return nil
+        }
+        reader.wait()
+        Mole.untrack(pid: pid)
         let lines = String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init)
         guard p.terminationStatus == 0, lines.last == "__done__" else { return nil }
         return Set(lines.dropLast())
@@ -146,33 +174,52 @@ enum LeftoverScanner {
 
     /// `justRemoved`: lowercased ids of apps deleted while Widmut was watching; like an app in
     /// the Trash, their settings and data count at once.
-    nonisolated static func scan(justRemoved: Set<String> = []) -> [Leftover] {
+    nonisolated static func scan(justRemoved: Set<String> = []) -> Outcome {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser
-        guard let protected = protectedPatterns() else { return [] }
-        guard let installed = installedIDs() else { return [] }
+        guard let protected = protectedPatterns() else {
+            return .unavailable("Widmut couldn’t read your protected paths, so it left the previous result unchanged.")
+        }
+        guard let installed = installedIDs() else {
+            return .unavailable("Spotlight couldn’t return a complete app inventory. Widmut can’t safely identify leftovers yet; try again after indexing finishes.")
+        }
         let trashed = trashedApps()
         var found: [String: [Leftover.Item]] = [:]
         var used: [String: Date] = [:]
         for (place, kind) in places {
             let dir = home.appendingPathComponent(place)
-            guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { continue }
+            var isDirectory: ObjCBool = false
+            guard fm.fileExists(atPath: dir.path, isDirectory: &isDirectory) else { continue }
+            guard isDirectory.boolValue, let names = try? fm.contentsOfDirectory(atPath: dir.path) else {
+                return .unavailable("Widmut couldn’t inspect ~/\(place). It left the previous result unchanged.")
+            }
             for name in names {
                 guard let id = bundleID(fromEntry: name), !inUse(id, installed: installed) else { continue }
                 let inTrash = trashed[id.lowercased()] != nil || justRemoved.contains(id.lowercased())
                 if kind == .data || kind == .settings, !inTrash { continue }
                 let path = dir.appendingPathComponent(name).path
                 // A link may lead to live data elsewhere; an unreadable date proves nothing.
-                guard !isProtected(path, by: protected),
-                      let attrs = try? fm.attributesOfItem(atPath: path), attrs[.type] as? FileAttributeType != .typeSymbolicLink,
-                      let modified = attrs[.modificationDate] as? Date,
-                      inTrash || Date().timeIntervalSince(modified) >= unusedFor else { continue }
-                found[id, default: []].append(.init(path: path, kind: kind, bytes: FolderSize.of(path)))
+                guard let isProtected = isProtected(path, by: protected) else {
+                    return .unavailable("Widmut couldn’t check your protected-path rules inside ~/\(place)/\(name). It left the previous result unchanged.")
+                }
+                guard !isProtected else { continue }
+                guard let attrs = try? fm.attributesOfItem(atPath: path),
+                      let modified = attrs[.modificationDate] as? Date else {
+                    return .unavailable("Widmut couldn’t read the metadata for ~/(place)/(name). It left the previous result unchanged.")
+                }
+                if attrs[.type] as? FileAttributeType == .typeSymbolicLink { continue }
+                guard inTrash || Date().timeIntervalSince(modified) >= unusedFor else { continue }
+                guard let bytes = FolderSize.measure(path) else {
+                    return .unavailable("Widmut couldn’t measure ~/(place)/(name) completely. It left the previous result unchanged.")
+                }
+                found[id, default: []].append(.init(path: path, kind: kind, bytes: bytes))
                 used[id] = max(used[id] ?? .distantPast, modified)
             }
         }
-        guard let moleKeeps = protectedByMole(Array(found.keys)) else { return [] }
-        return found.compactMap { id, items in
+        guard let moleKeeps = protectedByMole(Array(found.keys)) else {
+            return .unavailable("Widmut couldn’t verify the app safety rules. It left the previous result unchanged.")
+        }
+        let leftovers: [Leftover] = found.compactMap { id, items -> Leftover? in
             if moleKeeps.contains(id) { return nil }
             // A last check with LaunchServices catches apps outside the folders Spotlight sees.
             if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id),
@@ -181,6 +228,7 @@ enum LeftoverScanner {
                             trashedApp: trashed[id.lowercased()])
         }
         .sorted { $0.bytes > $1.bytes }
+        return .completed(leftovers)
     }
 
     /// Bundle ids of every app Spotlight knows (all indexed volumes), in the usual folders and
@@ -197,9 +245,15 @@ enum LeftoverScanner {
         mdfind.standardError = FileHandle.nullDevice
         guard (try? mdfind.run()) != nil else { return nil }
         let pid = mdfind.processIdentifier
-        DispatchQueue.global().asyncAfter(deadline: .now() + 30) { if mdfind.isRunning { kill(pid, SIGKILL) } }
+        Mole.track(pid: pid)
+        // Spotlight indexing can stall indefinitely. Bound it, and let Widmut's normal shutdown
+        // path terminate the process tree if the user quits while this inventory is running.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) {
+            if mdfind.isRunning { Mole.signalTree(pid, SIGKILL) }
+        }
         let paths = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n")
         mdfind.waitUntilExit()
+        Mole.untrack(pid: pid)
         // A stalled, failed or empty answer (indexing off) cannot rule out apps elsewhere.
         guard mdfind.terminationReason == .exit, mdfind.terminationStatus == 0, !paths.isEmpty else { return nil }
         for path in paths where !path.contains("/.Trash/") {
@@ -238,10 +292,12 @@ enum LeftoverScanner {
 final class LeftoverStore: ObservableObject {
     @Published var leftovers: [Leftover]?
     @Published var scanning = false
+    @Published private(set) var error: String?
     private(set) var checkedAt: Date?
     var onBusyChange: ((Bool) -> Void)?
 
     private var loadTask: Task<Void, Never>?
+    private static let cacheKey = "leftovers.scan"
     private var appsSeen: [String: String]?
     /// Apps deleted while Widmut watched, confirmed in the Trash: lowercased bundle id → where
     /// the app was. Cleared again when the app comes back.
@@ -338,12 +394,34 @@ final class LeftoverStore: ObservableObject {
         await task.value
     }
 
+    /// Refreshes missing or old results; failed safety checks retry after the shared backoff.
+    func refreshIfStale() async {
+        let lastAttempt = ResultCache.lastAttempt(Self.cacheKey)
+        let shouldRefresh: Bool
+        if error != nil {
+            shouldRefresh = ResultCache.isStale(lastAttempt, after: ResultCache.failedScanRetryAfter)
+        } else if leftovers == nil {
+            shouldRefresh = ResultCache.isStale(lastAttempt)
+        } else {
+            shouldRefresh = ResultCache.isStale(checkedAt) && ResultCache.isStale(lastAttempt)
+        }
+        if shouldRefresh { await load() }
+    }
+
     private func scan() async {
         scanning = true
+        error = nil
+        ResultCache.noteAttempt(Self.cacheKey)
         onBusyChange?(true)
         let removed = Set(removed.keys)
-        leftovers = await Task.detached { LeftoverScanner.scan(justRemoved: removed) }.value
-        checkedAt = Date()
+        let outcome = await Task.detached { LeftoverScanner.scan(justRemoved: removed) }.value
+        switch outcome {
+        case .completed(let result):
+            leftovers = result
+            checkedAt = Date()
+        case .unavailable(let message):
+            error = message
+        }
         scanning = false
         onBusyChange?(false)
     }
@@ -353,10 +431,16 @@ final class LeftoverStore: ObservableObject {
     /// Returns the paths that could not be moved.
     func trash(_ chosen: [Leftover]) async -> [String] {
         let removed = Set(removed.keys)
-        let failed = await Task.detached {
-            let still = Set(LeftoverScanner.scan(justRemoved: removed).flatMap(\.items).map(\.path))
-            return Trash.move(chosen.flatMap(\.items).map(\.path).filter(still.contains))
-        }.value
+        let outcome = await Task.detached { LeftoverScanner.scan(justRemoved: removed) }.value
+        let failed: [String]
+        switch outcome {
+        case .completed(let fresh):
+            let still = Set(fresh.flatMap(\.items).map(\.path))
+            failed = Trash.move(chosen.flatMap(\.items).map(\.path).filter(still.contains))
+        case .unavailable(let message):
+            error = message
+            return chosen.flatMap(\.items).map(\.path)
+        }
         // A scan already running started before the move: wait for it, then look again.
         if loadTask != nil { await load() }
         await load()
@@ -380,7 +464,7 @@ struct LeftoversView: View {
             HeroCard(glow: .ember, label: "Leftovers of removed apps", bytes: store.leftovers.map { $0.map(\.bytes).reduce(0, +) },
                      detail: (store.leftovers.map { "\($0.count) app\($0.count == 1 ? " that is" : "s that are") gone left files behind. " } ?? "")
                         + "Caches, logs and web data unused for a week; settings and data too while the app is in the Trash or was just deleted. Everything goes to the Trash.",
-                     scanning: store.scanning, progress: "Looking through your Library", checked: store.checkedAt) {
+                     scanning: store.scanning, progress: "Looking through your Library", checked: store.checkedAt, error: store.error) {
                 Button("Rescan") { Task { await store.load() } }.buttonStyle(.pillSecondary).disabled(store.scanning)
                     .keyboardShortcut("r", modifiers: .command)
                 Button(allSelected ? "Select none" : "Select all") {
@@ -390,12 +474,29 @@ struct LeftoversView: View {
                 .disabled(all.isEmpty)
             }
 
+            if let error = store.error, store.leftovers != nil {
+                ScanIssueNotice(message: error, hasPreviousResult: true) { Task { await store.load() } }
+            } else if let error = store.error {
+                EmptyState(symbol: "exclamationmark.triangle", text: "Widmut couldn’t verify leftovers safely",
+                           detail: error, actionTitle: "Try again") { Task { await store.load() } }
+            } else if store.scanning, store.leftovers == nil {
+                HStack(spacing: 10) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking app inventory and protected paths…").caption()
+                }
+                .frame(maxWidth: .infinity, minHeight: 120)
+            } else if store.leftovers == nil {
+                EmptyState(symbol: "shippingbox", text: "Check for removed app files",
+                           detail: "Widmut verifies the installed app list and its safety rules before showing anything to remove.",
+                           actionTitle: "Scan now") { Task { await store.load() } }
+            }
+
             if !failed.isEmpty {
                 Label("\(failed.count) item\(failed.count == 1 ? "" : "s") could not be moved to the Trash.", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5)).foregroundStyle(Theme.danger)
             }
 
-            if let leftovers = store.leftovers, leftovers.isEmpty {
+            if store.error == nil, let leftovers = store.leftovers, leftovers.isEmpty {
                 EmptyState(symbol: "checkmark.seal", text: "You're all clear",
                            detail: "Widmut didn't find any safe leftovers from removed apps.",
                            actionTitle: "Back to apps", action: showApps, glow: .ember)
@@ -440,7 +541,7 @@ struct LeftoversView: View {
             }
         }
         .confirmation($confirm)
-        .onAppear { if store.leftovers == nil { Task { await store.load() } } }
+        .onAppear { Task { await store.refreshIfStale() } }
         .onChange(of: store.leftovers) { selected.formIntersection(Set(all.map(\.id))) }
     }
 

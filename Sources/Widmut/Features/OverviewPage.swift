@@ -8,30 +8,55 @@ final class StatusMonitor: ObservableObject {
     @Published var status: SystemStatus?
     @Published var pressure: MemoryPressure?
     @Published var failed: String?
+    @Published private(set) var checkedAt: Date?
     @Published private(set) var cpuHighFor: TimeInterval = 0
     /// Fixed-length histories (oldest first), so the sparks keep the same bar width from the start.
     @Published var rxHistory = Array(repeating: 0.0, count: historyLength)
     private var task: Task<Void, Never>?
+    private var watchdogTask: Task<Void, Never>?
+    private var startedAt = Date()
     private var cpuHighSince: Date?
 
     func start() {
         guard task == nil else { return }
+        startedAt = Date()
         failed = nil
         task = Task { [weak self] in
             do {
                 _ = try await Mole.capture(["status", "--watch", "--interval", "2s"]) { line in self?.ingest(line) }
+                if !Task.isCancelled { self?.failed = "The live status stream ended unexpectedly." }
             } catch {
                 if !Task.isCancelled { self?.failed = error.localizedDescription }
             }
             // A stopped stream was already replaced or cleared by stop(); only a stream that
             // ended on its own clears the slot, so a quick restart is never forgotten.
-            if !Task.isCancelled { self?.task = nil }
+            if !Task.isCancelled {
+                self?.watchdogTask?.cancel()
+                self?.watchdogTask = nil
+                self?.task = nil
+            }
+        }
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard !Task.isCancelled, let self else { return }
+                let lastUpdate = self.checkedAt.flatMap { $0 >= self.startedAt ? $0 : nil } ?? self.startedAt
+                guard Date().timeIntervalSince(lastUpdate) > 12 else { continue }
+                self.failed = self.checkedAt == nil
+                    ? "The live system status hasn’t produced a readable update yet."
+                    : "Live system status stopped updating. The readings on screen may be out of date."
+                self.stop()
+                return
+            }
         }
     }
 
     func stop() {
         task?.cancel()
         task = nil
+        watchdogTask?.cancel()
+        watchdogTask = nil
     }
 
     /// The overview and the menu bar card share one stream: it runs while either is on screen.
@@ -51,6 +76,8 @@ final class StatusMonitor: ObservableObject {
         guard let data = line.data(using: .utf8),
               let s = try? JSONDecoder().decode(SystemStatus.self, from: data) else { return }
         status = s
+        checkedAt = Date()
+        failed = nil
         pressure = MemoryPressure.now
         if (s.cpu?.usage ?? 0) >= 85 {
             if cpuHighSince == nil { cpuHighSince = Date() }
@@ -400,16 +427,21 @@ struct ScanQuickAction<Report>: View {
     }
 
     private var value: String {
-        if scan.scanning, let r = scan.current { return r[keyPath: liveBytes ?? bytes].bytesText }
-        if let r = scan.report { return r[keyPath: bytes].bytesText }
+        if scan.scanning, let live = scan.live { return live[keyPath: liveBytes ?? bytes].bytesText }
+        if scan.scanning, let previous = scan.report { return previous[keyPath: bytes].bytesText }
         if scan.scanning { return "Scanning…" }
+        if let r = scan.report { return r[keyPath: bytes].bytesText }
         return scan.error == nil ? "Check now" : "Try again"
     }
 
     private var detail: String {
-        if scan.scanning { return "Found so far" }
+        if scan.scanning, scan.live != nil { return "Found so far in this scan" }
+        if scan.scanning, scan.report != nil { return "Refreshing · showing the last result" }
+        if scan.scanning { return "Checking cleanup categories" }
+        if scan.error != nil, scan.report != nil { return "Refresh failed · showing the last result" }
+        if scan.error != nil { return "Check failed · tap to retry" }
         if let at = scan.finishedAt { return "Checked \(at.formatted(.relative(presentation: .named)))" }
-        return scan.error == nil ? "Scan to see what Widmut can free" : "The last scan did not finish"
+        return "Scan to see what Widmut can free"
     }
 }
 
@@ -419,9 +451,20 @@ struct LeftoversQuickAction: View {
 
     var body: some View {
         let all = store.leftovers ?? []
+        let value: String
+        let detail: String
+        if store.leftovers == nil {
+            value = store.scanning ? "Checking…" : store.error == nil ? "Open to check" : "Unavailable"
+            detail = store.error == nil ? "Find safe files from removed apps" : "Scan couldn’t verify this safely"
+        } else if store.error != nil {
+            value = "Needs retry"
+            detail = "Refresh failed · last result shown"
+        } else {
+            value = all.isEmpty ? "None" : all.map(\.bytes).reduce(0, +).bytesText
+            detail = "\(all.count) bundle\(all.count == 1 ? "" : "s") left behind"
+        }
         return QuickAction(title: "Leftovers of removed apps",
-                           value: store.leftovers == nil ? (store.scanning ? "Checking…" : "Open to check") : (all.isEmpty ? "None" : all.map(\.bytes).reduce(0, +).bytesText),
-                           detail: store.leftovers == nil ? "Find safe files from removed apps" : "\(all.count) bundle\(all.count == 1 ? "" : "s") left behind",
+                           value: value, detail: detail,
                            busy: store.scanning, glow: .ember, action: action)
     }
 }
@@ -433,16 +476,37 @@ struct AIQuickAction: View {
     @ViewState private var checkedAppleStorage = false
 
     var body: some View {
-        let localBytes = store.models.reduce(Int64(0)) { $0 + $1.size }
-        let total = (appleStorage?.bytes ?? 0) + localBytes
+        let knownLocalSizes = store.models.compactMap(\.size)
+        let localBytes = knownLocalSizes.reduce(Int64(0), +)
+        let localSizeIncomplete = knownLocalSizes.count < store.models.count
+        let localInventoryIncomplete = store.lastChecked == nil || !store.ollamaOnline || !store.lmStudioOnline
+        let appleBytes = appleStorage?.bytes
         let checking = !checkedAppleStorage || store.scanning
-        let value = checking ? "Checking…" : appleStorage?.bytes == nil ? "Size unavailable"
-            : total == 0 ? "None found" : total.bytesText
+        let partial = localSizeIncomplete || localInventoryIncomplete || appleBytes == nil
+        let value: String
+        if checking {
+            value = "Checking…"
+        } else if let appleBytes {
+            let total = appleBytes + localBytes
+            value = total == 0 && !partial ? "None found" : total == 0 ? "Partial inventory" : total.bytesText + (partial ? "+" : "")
+        } else if localBytes > 0 {
+            value = localBytes.bytesText + "+"
+        } else {
+            value = "Size unavailable"
+        }
+        let detail: String
+        if checking {
+            detail = "Checking Apple and local models"
+        } else if appleBytes == nil {
+            detail = localBytes > 0 ? "Local model storage only · Apple size unavailable" : "Apple or local model size unavailable"
+        } else if partial {
+            detail = "Partial total · some model data wasn’t reported"
+        } else {
+            detail = value == "None found" ? "No downloaded Apple or local models found" : "Apple and local model storage · review"
+        }
         return QuickAction(title: "AI models",
                            value: value,
-                           detail: checking ? "Checking Apple and local models"
-                               : appleStorage?.bytes == nil ? "Apple size unavailable · local review"
-                               : "Apple, Ollama & LM Studio · review",
+                           detail: detail,
                            busy: checking,
                            glow: .ember, action: action)
             .task {

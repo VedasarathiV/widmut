@@ -16,10 +16,12 @@ struct WidmutApp: App {
                 .onAppear {
                     delegate.model = model
                     let defaults = UserDefaults.standard
-                    if let folder = defaults.string(forKey: "tour") { Tour.start(model, into: folder) }
-                    if let file = defaults.string(forKey: "replayRun"), let text = try? String(contentsOfFile: file, encoding: .utf8) {
-                        model.replay(defaults.string(forKey: "replayTitle") ?? "Cleaning caches", transcript: text,
-                                     plan: Int64(defaults.string(forKey: "replayPlan") ?? ""))
+                    if AppModel.reviewMode {
+                        if let folder = defaults.string(forKey: "tour") { Tour.start(model, into: folder) }
+                        if let file = defaults.string(forKey: "replayRun"), let text = try? String(contentsOfFile: file, encoding: .utf8) {
+                            model.replay(defaults.string(forKey: "replayTitle") ?? "Cleaning caches", transcript: text,
+                                         plan: Int64(defaults.string(forKey: "replayPlan") ?? ""))
+                        }
                     }
                 }
                 .frame(minWidth: 1080, minHeight: 700)
@@ -139,6 +141,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// `-snapshot <file.png> [-snapshotDelay <seconds>]`: draws the window into a PNG without the
     /// screen (works while the Mac is locked), then quits. Used for screenshots in reviews.
     private func scheduleSnapshot() {
+        guard AppModel.reviewMode else { return }
         let defaults = UserDefaults.standard
         // `-snapshotAbout 1` prints what the About panel shows, then quits.
         if defaults.bool(forKey: "snapshotAbout") {

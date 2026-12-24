@@ -317,8 +317,13 @@ struct SettingsPage: View {
                 if !scheduledCleanupLastMessage.isEmpty &&
                     (!scheduledCleanup || scheduledCleanupLastMessageTrigger == scheduledCleanupTriggerTitle) {
                     Label(scheduledCleanupLastMessage,
-                          systemImage: scheduledCleanupLastMessage.contains("could not") ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                          systemImage: scheduledCleanupLastMessage.localizedCaseInsensitiveContains("paused") ||
+                            scheduledCleanupLastMessage.localizedCaseInsensitiveContains("couldn’t")
+                            ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(scheduledCleanupLastMessage.localizedCaseInsensitiveContains("paused") ||
+                                         scheduledCleanupLastMessage.localizedCaseInsensitiveContains("couldn’t")
+                                         ? Theme.danger : Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 if scheduledCleanup {

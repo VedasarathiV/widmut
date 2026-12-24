@@ -50,7 +50,7 @@ final class RemovalWatcher {
     }
 
     private func offerPending() {
-        guard Self.enabled, panel == nil else { return }
+        guard Self.enabled, panel == nil, store.error == nil else { return }
         let fresh = (store.leftovers ?? []).filter { store.removed[$0.bundleID.lowercased()] != nil && !offered.contains($0.id) }
         guard !fresh.isEmpty else { return }
         offered.formUnion(fresh.map(\.id))

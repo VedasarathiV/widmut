@@ -147,7 +147,10 @@ struct TrayView: View {
     }
 
     private var leftoversValue: String {
-        guard let all = leftovers.leftovers else { return leftovers.scanning ? "Looking…" : "Not checked" }
+        guard let all = leftovers.leftovers else {
+            return leftovers.scanning ? "Looking…" : leftovers.error == nil ? "Not checked" : "Unavailable"
+        }
+        if leftovers.error != nil { return "Needs retry" }
         return all.isEmpty ? "None" : all.map(\.bytes).reduce(0, +).bytesText
     }
 }

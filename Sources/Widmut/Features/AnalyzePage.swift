@@ -111,16 +111,30 @@ final class DiskMap: ObservableObject {
     /// whole-Mac view is on screen. It runs like Rescan (progress, sidebar dot, ⌘R does not start
     /// a second one); deeper in a folder it waits for the next return to the app.
     func refreshIfStale() async {
-        guard task == nil, trail.isEmpty, ResultCache.isStale(measured[""]?.at), ResultCache.isStale(lastAttempt) else { return }
+        guard task == nil, trail.isEmpty else { return }
+        let shouldRefresh = error == nil
+            ? ResultCache.isStale(measured[""]?.at) && ResultCache.isStale(lastAttempt)
+            : ResultCache.isStale(lastAttempt, after: ResultCache.failedScanRetryAfter)
+        guard shouldRefresh else { return }
         reload()
         await task?.value
     }
 
     /// Everything measured is out of date after something was trashed; the current folder is measured again.
     func forgetAndReload() {
+        invalidate()
+        reload()
+    }
+
+    /// Clears cached measurements after a different Widmut action changes files.
+    func invalidate() {
+        if task != nil { stop() }
         measured.removeAll()
         ResultCache.markStale(Self.wholeMacKey)
-        reload()
+        result = nil
+        resultKey = nil
+        measuredAt = nil
+        error = nil
     }
 
     /// Measures the current folder. A newer request replaces an older one still measuring.
@@ -131,6 +145,11 @@ final class DiskMap: ObservableObject {
         let key = self.current ?? ""
         let args = ["analyze", "--json"] + (self.current.map { [$0] } ?? [])
         if key.isEmpty { ResultCache.noteAttempt(Self.wholeMacKey) }
+        if resultKey != key {
+            result = nil
+            resultKey = nil
+            measuredAt = nil
+        }
         loading = true
         error = nil
         startedAt = Date()
@@ -146,7 +165,6 @@ final class DiskMap: ObservableObject {
                 measuredAt = Date()
             } catch {
                 guard !Task.isCancelled, run == current else { return }
-                result = nil
                 self.error = error.localizedDescription
             }
             task = nil
@@ -303,6 +321,10 @@ struct AnalyzePage: View {
 
             breadcrumb
 
+            if let error = map.error, map.result != nil {
+                ScanIssueNotice(message: error, hasPreviousResult: true, retry: map.reload)
+            }
+
             if let trashError {
                 Label(trashError, systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 12.5)).foregroundStyle(Theme.danger)
@@ -314,7 +336,7 @@ struct AnalyzePage: View {
                     .transition(.blurFade)
             }
 
-            if isOverview, !map.loading || map.remeasuring, map.error == nil {
+            if isOverview, (!map.loading || map.remeasuring), (map.error == nil || map.result != nil) {
                 overview.opacity(map.remeasuring ? 0.5 : 1).animation(Motion.quick, value: map.remeasuring)
             } else {
                 GlowCard(glow: .blue, style: .plain, padding: 10) {
@@ -341,7 +363,7 @@ struct AnalyzePage: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.black.opacity(0.55)))
                             .transition(.opacity)
-                        } else if let error = map.error {
+                        } else if let error = map.error, map.result == nil {
                             EmptyState(symbol: "exclamationmark.triangle", text: "Widmut could not map \(currentName)", detail: error,
                                        actionTitle: "Try again", action: map.reload, glow: .blue)
                         } else if entries.isEmpty {
@@ -557,11 +579,9 @@ struct AnalyzePage: View {
                 .foregroundStyle(i == map.trail.count - 1 ? .white : Theme.secondaryText)
             }
             Spacer()
-            if map.remeasuring {
-                ScanningBadge(started: map.startedAt)
-                Text("·").foregroundStyle(Theme.tertiaryText)
-            } else if let at = map.measuredAt, !map.loading {
-                CheckedAgo(date: at)
+            ScanFreshness(scanning: map.loading, startedAt: map.startedAt,
+                          checkedAt: map.measuredAt, error: map.error, showUnchecked: true)
+            if map.measuredAt != nil, !map.loading {
                 Button("Rescan") { map.reload() }.buttonStyle(.plain)
                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
                     .keyboardShortcut("r", modifiers: .command)

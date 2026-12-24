@@ -17,7 +17,7 @@ struct ManagedAIModel: Identifiable, Equatable, Sendable {
     let key: String
     let name: String
     let publisher: String
-    let size: Int64
+    let size: Int64?
     let loadedInstances: [String]
     let loadedStateKnown: Bool
     let variants: [String]
@@ -111,7 +111,12 @@ final class LocalAIStore: ObservableObject {
     }
 
     func refreshIfStale(force: Bool = false) async {
-        guard !scanning else { return }
+        // Actions that depend on loaded state must wait for the in-flight inventory rather than
+        // silently continuing with the previous snapshot.
+        while scanning {
+            do { try await Task.sleep(for: .milliseconds(25)) }
+            catch { return }
+        }
         if !force, let lastChecked, Date().timeIntervalSince(lastChecked) < 60 { return }
         scanning = true
         message = nil
@@ -163,15 +168,15 @@ final class LocalAIStore: ObservableObject {
         }
     }
 
-    func remove(_ model: ManagedAIModel) async {
-        guard !busyIDs.contains(model.id) else { return }
+    func remove(_ model: ManagedAIModel) async -> Bool {
+        guard !busyIDs.contains(model.id) else { return false }
         busyIDs.insert(model.id)
         defer { busyIDs.remove(model.id) }
         message = nil
         await refreshIfStale(force: true)
         guard let model = models.first(where: { $0.id == model.id }), model.canRemove else {
             message = "The provider or model folder changed since the list was shown. Refresh and review it again; nothing was removed."
-            return
+            return false
         }
         do {
             if model.isLoaded {
@@ -202,9 +207,11 @@ final class LocalAIStore: ObservableObject {
                 message = "Moved \(model.name) to the Trash. Empty it to reclaim the disk space."
             }
             await refreshIfStale(force: true)
+            return true
         } catch {
             message = "Couldn’t remove \(model.name): \(error.localizedDescription)"
             await refreshIfStale(force: true)
+            return false
         }
     }
 
@@ -216,13 +223,13 @@ final class LocalAIStore: ObservableObject {
             let models = inventory.models.map { item in
                 let key = item.name
                 return ManagedAIModel(provider: .ollama, key: key, name: key, publisher: "",
-                                      size: item.size ?? 0, loadedInstances: active.contains(key) ? [key] : [],
+                                      size: item.size, loadedInstances: active.contains(key) ? [key] : [],
                                       loadedStateKnown: running != nil, variants: [], canMoveToTrash: false)
             }
             let note = running == nil ? "Connected · running state unavailable" : "Connected · \(models.count) model\(models.count == 1 ? "" : "s")"
             return (true, note, models)
         } catch {
-            return (false, "Ollama isn’t running on this Mac. Start Ollama, then refresh.", [])
+            return (false, connectionNote(for: .ollama, error: error), [])
         }
     }
 
@@ -233,7 +240,7 @@ final class LocalAIStore: ObservableObject {
                 ManagedAIModel(provider: .lmStudio, key: item.key,
                                name: item.display_name ?? item.key,
                                publisher: item.publisher ?? "",
-                               size: item.size_bytes ?? 0,
+                               size: item.size_bytes,
                                loadedInstances: (item.loaded_instances ?? []).map(\.id),
                                loadedStateKnown: item.loaded_instances != nil,
                                variants: item.variants ?? [], canMoveToTrash: false)
@@ -242,8 +249,29 @@ final class LocalAIStore: ObservableObject {
         } catch let error as LocalAIError where error == .unauthorized {
             return (false, "LM Studio requires an API token. Check its local server settings.", [])
         } catch {
-            return (false, "LM Studio’s local server isn’t running. Start it, then refresh.", [])
+            return (false, connectionNote(for: .lmStudio, error: error), [])
         }
+    }
+
+    private static func connectionNote(for provider: AIProvider, error: Error) -> String {
+        let title = provider.title
+        if let error = error as? LocalAIError {
+            switch error {
+            case .unauthorized:
+                return "\(title) rejected the local request. Check its API authentication settings."
+            case .http(let code):
+                return "\(title)’s local server returned HTTP \(code). Check the server, then refresh."
+            case .badResponse:
+                return "\(title)’s local server returned a response Widmut couldn’t read."
+            case .modelFolderNotFound, .trashFailed:
+                return "\(title)’s model inventory couldn’t be checked: \(error.localizedDescription)"
+            }
+        }
+        if let urlError = error as? URLError,
+           [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .networkConnectionLost].contains(urlError.code) {
+            return "\(title)’s local server isn’t reachable. Start it, then refresh."
+        }
+        return "Widmut couldn’t read \(title)’s local model inventory: \(error.localizedDescription)"
     }
 
     private static func get<T: Decodable>(_ url: URL) async throws -> T {
@@ -292,12 +320,13 @@ private enum LocalAIError: LocalizedError, Equatable {
 }
 
 struct AIModelsPage: View {
+    @EnvironmentObject private var appModel: AppModel
     @ObservedObject var localAI: LocalAIStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             summary
-            AppleModelsCard()
+            AppleModelsCard(onStorageChanged: appModel.storageDidChange)
             provider(.ollama)
             provider(.lmStudio)
             if let message = localAI.message {
@@ -312,8 +341,12 @@ struct AIModelsPage: View {
     }
 
     private var summary: some View {
-        let total = localAI.models.reduce(Int64(0)) { $0 + $1.size }
+        let knownSizes = localAI.models.compactMap(\.size)
+        let total = knownSizes.reduce(Int64(0), +)
+        let hasUnknownSizes = knownSizes.count < localAI.models.count
         let loaded = localAI.models.filter(\.isLoaded).count
+        let memoryUnavailable = localAI.models.contains { !$0.loadedStateKnown }
+            || (localAI.ollamaOnline && localAI.ollamaNote.contains("running state unavailable"))
         return GlowCard(glow: .violet, style: .rim, padding: 16) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .top) {
@@ -328,15 +361,31 @@ struct AIModelsPage: View {
                     .buttonStyle(.pillSecondary).disabled(localAI.scanning)
                 }
                 HStack(spacing: 18) {
-                    MetricValue(value: total.metric.value, unit: "known local", dot: 5)
-                    Text("\(loaded) loaded in memory").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondaryText)
-                    Spacer()
-                    if let checked = localAI.lastChecked {
-                        Text("Checked \(checked.formatted(.relative(presentation: .named)))").caption()
+                    if localAI.scanning && localAI.lastChecked == nil {
+                        Text("Checking local model storage…")
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText).shimmer()
+                    } else if !localAI.ollamaOnline && !localAI.lmStudioOnline {
+                        Text("Local model inventory unavailable")
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                    } else if !localAI.models.isEmpty && knownSizes.isEmpty {
+                        Text("Model size unavailable")
+                            .font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                    } else {
+                        MetricValue(value: total.metric.value,
+                                    unit: "known local\(hasUnknownSizes ? "+" : "")", dot: 5)
+                        Text(memoryUnavailable ? "Memory status unavailable" : "\(loaded) loaded in memory")
+                            .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondaryText)
                     }
+                    Spacer()
+                    ScanFreshness(scanning: localAI.scanning, checkedAt: localAI.lastChecked,
+                                  showUnchecked: localAI.lastChecked == nil)
                 }
                 Text("Widmut only contacts the local Ollama and LM Studio servers on this Mac. It doesn’t send model names or paths anywhere.")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.tertiaryText)
+                if hasUnknownSizes && !knownSizes.isEmpty {
+                    Text("The storage total includes only models whose provider reported a size.")
+                        .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
@@ -346,13 +395,18 @@ struct AIModelsPage: View {
         let online = provider == .ollama ? localAI.ollamaOnline : localAI.lmStudioOnline
         let note = provider == .ollama ? localAI.ollamaNote : localAI.lmStudioNote
         let models = localAI.models.filter { $0.provider == provider }
+        let checkingFirstTime = localAI.scanning && localAI.lastChecked == nil
         GlowCard(glow: provider == .ollama ? .sage : .blue, style: .plain, padding: 16) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 9) {
                     Image(systemName: provider.icon).font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(provider == .ollama ? Glow.sage.color : Glow.blue.color)
                     Text(provider.title).cardTitle()
-                    Tag(text: online ? "Connected" : "Not connected", color: online ? Theme.accent : Theme.tertiaryText)
+                    let statusTitle = checkingFirstTime ? "Checking"
+                        : online ? "Connected"
+                        : note.contains("API token") ? "Needs token" : "Unavailable"
+                    Tag(text: statusTitle,
+                        color: checkingFirstTime ? Glow.blue.color : online ? Theme.accent : note.contains("API token") ? Glow.ember.color : Theme.tertiaryText)
                     Spacer()
                     if provider == .lmStudio {
                         Button("Choose model folder") { chooseLMStudioFolder() }
@@ -363,7 +417,13 @@ struct AIModelsPage: View {
                         .buttonStyle(.pillSecondary).disabled(localAI.scanning)
                 }
                 Text(note).caption().textSelection(.enabled)
-                if online && models.isEmpty {
+                if checkingFirstTime {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("Checking the local server and model inventory…").caption()
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 92, alignment: .center)
+                } else if online && models.isEmpty {
                     EmptyState(symbol: "shippingbox", text: "No models found", detail: "Download a model in \(provider.title), then refresh Widmut to see its disk and memory use.",
                                actionTitle: "Open \(provider.title)") { openProvider(provider) }
                         .frame(minHeight: 92)
@@ -401,7 +461,7 @@ struct AIModelsPage: View {
             if model.isLoaded { Tag(text: "In memory", color: Glow.blue.color) }
             else if !model.loadedStateKnown { Tag(text: "Memory state unknown", color: .orange) }
             Spacer(minLength: 8)
-            Text(model.size > 0 ? model.size.bytesText : "Size unavailable")
+            Text(model.size?.bytesText ?? "Size unavailable")
                 .font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(Theme.secondaryText)
             if model.isLoaded {
                 Button(localAI.busyIDs.contains(model.id) ? "Stopping…" : "Unload") {
@@ -429,10 +489,14 @@ struct AIModelsPage: View {
         let loaded = model.isLoaded ? " Widmut will first unload it from memory." : ""
         let variants = model.variants.count > 1 ? " The model folder contains \(model.variants.count) variants; all files in that folder will move together." : ""
         let restore = model.provider == .lmStudio ? " You can restore it from the Trash before emptying it." : " Ollama may retain data shared with other models."
+        let sizeNote = model.size.map { "This affects about \($0.bytesText) shown in the list." }
+            ?? "Widmut couldn’t get a size from the provider."
         confirmation = .init(title: "Remove \(model.name)?",
-                             message: "Widmut will \(action). This affects \(model.size.bytesText) shown in the list.\(loaded)\(variants)\(restore)",
+                             message: "Widmut will \(action). \(sizeNote)\(loaded)\(variants)\(restore)",
                              button: model.provider == .ollama ? "Remove permanently" : "Move to Trash") {
-            Task { await localAI.remove(model) }
+            Task {
+                if await localAI.remove(model) { appModel.storageDidChange() }
+            }
         }
     }
 
@@ -458,6 +522,7 @@ struct AIModelsPage: View {
 }
 
 private struct AppleModelsCard: View {
+    let onStorageChanged: () -> Void
     @ViewState private var storage: AppleIntelligence.StorageSnapshot?
     @ViewState private var isCheckingModels = true
     @ViewState private var confirm: ConfirmAction?
@@ -473,9 +538,6 @@ private struct AppleModelsCard: View {
                 HStack(spacing: 7) {
                     Button(isPurging ? "Sending…" : "Purge models") { askToPurgeModels() }
                         .buttonStyle(.pillDanger).disabled(!canPurge)
-                    Button("Prepare disable profile") { createDisableProfile() }
-                        .buttonStyle(.pillSecondary)
-                        .help("Creates a profile for you to review and install in System Settings. Widmut does not install it.")
                     if !AppModel.reviewMode && !isCheckingModels && storage?.bytes == nil {
                         Button("Check again") { Task { await refreshSize() } }
                             .buttonStyle(.pillSecondary)
@@ -541,7 +603,7 @@ private struct AppleModelsCard: View {
     }
 
     private var canPurge: Bool {
-        guard !isPurging, !isCheckingModels, !actionIsError, let storage else { return false }
+        guard !isPurging, !isCheckingModels, let storage else { return false }
         return storage.canRequestPurge
     }
 
@@ -560,7 +622,7 @@ private struct AppleModelsCard: View {
         }
         guard let bytes = storage.bytes else {
             return storage.inventoryAvailable
-                ? "Apple reported model sets, but Widmut couldn’t confirm their size. Purging is paused until the assets can be verified."
+                ? "Apple identified supported model sets but didn’t report their size. Widmut can still ask Apple to remove those sets and will check what remains afterward."
                 : "Apple didn’t provide a readable model inventory. Widmut won’t send a broad purge request; you can manage Apple Intelligence in Settings."
         }
         if bytes == 0 {
@@ -569,7 +631,7 @@ private struct AppleModelsCard: View {
         guard storage.purgeableSetCount > 0 else {
             return "Widmut measured model storage, but Apple’s current inventory didn’t identify supported sets to purge. No purge action is available."
         }
-        return "Widmut can ask Apple to purge \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s"). macOS manages when their files are removed and may download them again."
+        return "Widmut can ask Apple to remove \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s"). macOS decides when files are released and may download them again."
     }
 
     private func refreshSize() async {
@@ -580,39 +642,58 @@ private struct AppleModelsCard: View {
     }
 
     private func askToPurgeModels() {
-        guard let storage, storage.canRequestPurge else { return }
-        let size = storage.bytes?.bytesText ?? "an unknown amount of"
+        guard let currentStorage = storage, currentStorage.canRequestPurge else { return }
+        let size = currentStorage.bytes.map { "about \($0.bytesText)" } ?? "an amount Apple couldn’t measure"
         confirm = .init(title: "Purge Apple Intelligence models?",
-                        message: "Widmut will ask Apple’s asset service to purge \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s") (about \(size)). macOS manages when space is reclaimed and may download assets again. This does not change your Apple Intelligence settings.",
+                        message: "Widmut will ask Apple’s asset service to remove \(currentStorage.purgeableSetCount) supported model set\(currentStorage.purgeableSetCount == 1 ? "" : "s") (\(size)). Apple may keep a set that is currently in use, and macOS may download removed assets again. This does not change your Apple Intelligence settings.",
                         button: "Purge models") {
             isPurging = true
             AppleIntelligence.purgeModels { result in
                 isPurging = false
                 switch result {
-                case .success(let count):
-                    actionIsError = false
-                    actionMessage = "Apple accepted a request for \(count) supported model set\(count == 1 ? "" : "s"). Checking storage again…"
+                case .success(let report):
+                    actionIsError = !report.failures.isEmpty
+                    if report.failures.isEmpty {
+                        actionMessage = "Apple accepted requests for \(report.acceptedCount) model set\(report.acceptedCount == 1 ? "" : "s"). Checking the inventory…"
+                    } else if report.lockedCount > 0 {
+                        actionMessage = "macOS is still using \(report.lockedCount) model set\(report.lockedCount == 1 ? "" : "s"). Widmut is checking the rest; close Apple Intelligence apps and try again if models remain."
+                    } else {
+                        let reason = report.failures.first?.reason ?? "Apple rejected the request."
+                        actionMessage = "Apple rejected \(report.failures.count) model request\(report.failures.count == 1 ? "" : "s"). Checking what remains. \(reason)"
+                    }
                 case .failure(let error):
                     actionIsError = true
-                    actionMessage = "Apple’s service returned an error. Checking storage; this response doesn’t confirm whether assets changed. \(error.localizedDescription)"
+                    actionMessage = "Widmut couldn’t send a safe model request. No broad request was sent. \(error.localizedDescription)"
                 }
+                onStorageChanged()
+                isCheckingModels = true
                 Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    await refreshSize()
+                    try? await Task.sleep(for: .seconds(1))
+                    let snapshot = await AppleIntelligence.storageSnapshot(timeout: 12)
+                    storage = snapshot
+                    isCheckingModels = false
+                    guard let snapshot else {
+                        actionIsError = true
+                        actionMessage = "Apple’s reply arrived, but Widmut couldn’t verify the model inventory yet. Check again before retrying."
+                        return
+                    }
+                    if snapshot.bytes == 0 {
+                        actionIsError = false
+                        actionMessage = "Apple now reports no supported model storage. macOS may take time to update its Storage total."
+                    } else if let report = try? result.get(), !report.failures.isEmpty {
+                        actionIsError = true
+                        let remaining = snapshot.bytes.map(\.bytesText) ?? "an unknown amount"
+                        actionMessage = "Apple still reports \(remaining) for supported models. Close apps using Apple Intelligence, then try again."
+                    } else if let bytes = snapshot.bytes {
+                        actionIsError = false
+                        actionMessage = "Apple accepted the request. It still reports \(bytes.bytesText); macOS may release those files later."
+                    } else {
+                        actionIsError = false
+                        actionMessage = "Apple accepted the request, but Widmut can’t confirm the remaining disk size yet."
+                    }
                 }
             }
         }
     }
 
-    private func createDisableProfile() {
-        do {
-            let url = try AppleIntelligence.generateDisableProfile()
-            actionIsError = false
-            actionMessage = "Profile prepared at \(url.lastPathComponent). Review and install it in System Settings → General → Device Management. Remove it there to undo."
-            NSWorkspace.shared.open(url)
-        } catch {
-            actionIsError = true
-            actionMessage = "Couldn’t prepare the profile: \(error.localizedDescription)"
-        }
-    }
 }

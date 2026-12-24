@@ -12,8 +12,7 @@ let package = Package(
             path: "Sources/Widmut",
             swiftSettings: [.swiftLanguageMode(.v5)],
             // Sparkle.framework sits next to the binary in .build and in Contents/Frameworks in the app.
-            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks",
-                                           "-Xlinker", "-rpath", "-Xlinker", "@loader_path"])]
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         // Sparkle 2.10.0: in-app updates from the GitHub releases (EdDSA-signed appcast), the
         // standard for Mac apps outside the App Store. Its release zip, not the package: the

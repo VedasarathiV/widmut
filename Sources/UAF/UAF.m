@@ -7,6 +7,9 @@
 static NSString *const kFramework =
     @"/System/Library/PrivateFrameworks/UnifiedAssetFramework.framework/UnifiedAssetFramework";
 static NSString *const kService = @"com.apple.siri.uaf.subscription.service";
+// Newer macOS releases may refuse direct third-party connections to the
+// subscription service. The per-user Siri service forwards the same request.
+static NSString *const kUserService = @"com.apple.siri.uaf.service";
 
 @interface NSObject (UAFPrivate)
 + (id)defaultManager;
@@ -67,11 +70,13 @@ NSDictionary *UAFInformation(NSError **error) {
   return nil;
 }
 
-void UAFResetAssetSets(NSArray<NSString *> *assetSets, void (^completion)(NSError *)) {
-  if (assetSets.count == 0) {
-    completion(UAFError(@"refusing to reset an empty list of asset sets"));
-    return;
-  }
+static BOOL UAFConnectionWasRefused(NSError *error) {
+  return [error.domain isEqualToString:NSCocoaErrorDomain] &&
+         (error.code == NSXPCConnectionInterrupted || error.code == NSXPCConnectionInvalid);
+}
+
+static void UAFResetUsingService(NSString *service, NSArray<NSString *> *assetSets,
+                                 void (^completion)(NSError *)) {
   Class interfaceClass = NSClassFromString(@"UAFXPCProxyServiceInterface");
   if (![interfaceClass respondsToSelector:@selector(defaultInterface)]) {
     completion(UAFError(@"asset service interface unavailable"));
@@ -106,6 +111,20 @@ void UAFResetAssetSets(NSArray<NSString *> *assetSets, void (^completion)(NSErro
   id proxy = [connection remoteObjectProxyWithErrorHandler:^(NSError *e) { finish(e); }];
   [proxy operationWithConfig:@{@"Operation" : @"ResetAssetSets", @"AssetSets" : [assetSets copy]}
                   completion:^(NSError *e) { finish(e); }];
+}
+
+void UAFResetAssetSets(NSArray<NSString *> *assetSets, void (^completion)(NSError *)) {
+  if (assetSets.count == 0) {
+    completion(UAFError(@"refusing to reset an empty list of asset sets"));
+    return;
+  }
+  UAFResetUsingService(kService, assetSets, ^(NSError *error) {
+    if (error && UAFConnectionWasRefused(error)) {
+      UAFResetUsingService(kUserService, assetSets, completion);
+    } else {
+      completion(error);
+    }
+  });
 }
 
 NSArray<NSString *> *UAFAllModelSets(void) {

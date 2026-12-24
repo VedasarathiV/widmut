@@ -269,6 +269,8 @@ enum AutoCleanupOpenHandleProbe {
         } catch {
             return .unknown("could not start lsof")
         }
+        let pid = process.processIdentifier
+        Mole.track(pid: pid)
         output.fileHandleForWriting.closeFile()
         errors.fileHandleForWriting.closeFile()
 
@@ -289,15 +291,16 @@ enum AutoCleanupOpenHandleProbe {
         var timedOut = terminated.wait(timeout: .now() + timeout) == .timedOut
         var exited = !timedOut
         if timedOut {
-            process.terminate()
+            Mole.signalTree(pid, SIGTERM)
             exited = terminated.wait(timeout: .now() + 1) == .success
             if !exited {
-                _ = kill(process.processIdentifier, SIGKILL)
+                Mole.signalTree(pid, SIGKILL)
                 exited = terminated.wait(timeout: .now() + 1) == .success
             }
         }
         if exited { process.waitUntilExit() }
         if readers.wait(timeout: .now() + 1) == .timedOut { timedOut = true }
+        Mole.untrack(pid: pid)
         guard !timedOut else { return .unknown("lsof timed out") }
         guard exited else { return .unknown("lsof did not exit") }
         guard errorCapture.isEmpty else { return .unknown("lsof returned a diagnostic") }
@@ -393,41 +396,16 @@ enum AutoCleanupProcessProbe {
         }
         candidates += [URL(fileURLWithPath: "/opt/homebrew/bin/brew"), URL(fileURLWithPath: "/usr/local/bin/brew")]
         guard let brew = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else { return nil }
-        let process = Process()
-        process.executableURL = brew
-        process.arguments = ["--cache"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
-            let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard path.hasPrefix("/") else { return nil }
-            return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
-        } catch {
-            return nil
-        }
+        guard let text = try? BoundedProcessRunner.capture(brew, arguments: ["--cache"], timeout: 5) else { return nil }
+        let path = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard path.hasPrefix("/") else { return nil }
+        return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
     }
 
     static func activeCommands() -> [String]? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-axo", "command="]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-            guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else { return nil }
-            return text.split(separator: "\n").map(String.init)
-        } catch {
-            return nil
-        }
+        guard let text = try? BoundedProcessRunner.capture(URL(fileURLWithPath: "/bin/ps"),
+                                                          arguments: ["-axo", "command="], timeout: 5) else { return nil }
+        return text.split(separator: "\n").map(String.init)
     }
 }
 
@@ -452,6 +430,7 @@ final class AutoCleanupScheduler: ObservableObject {
     @Published private(set) var configuredCacheCount: Int
     @Published private(set) var history: [AutoCleanupHistoryRecord]
     @Published private(set) var firstRunSetupPending: Bool
+    var onStorageChanged: (() -> Void)?
 
     init() {
         let defaults = UserDefaults.standard
@@ -553,6 +532,20 @@ final class AutoCleanupScheduler: ObservableObject {
                                                   force: force)
         guard due else { return }
 
+        // The schedule is opt-in and should not run silently if macOS later
+        // revokes notification access. Pause it and make the reason visible in
+        // Settings instead of removing files with no completion notice.
+        let notificationSettings = await center.notificationSettings()
+        let canNotify = [.authorized, .provisional].contains(notificationSettings.authorizationStatus)
+        guard canNotify else {
+            let message = "Scheduled cleanup paused because Widmut can no longer send notifications. Re-enable Widmut notifications, review the selected caches, then turn the schedule on again."
+            defaults.set(false, forKey: Self.enabledKey)
+            defaults.set(message, forKey: Self.lastMessageKey)
+            defaults.set(trigger.title, forKey: Self.lastMessageTriggerKey)
+            enabled = false
+            return
+        }
+
         running = true
         defer { running = false }
         let before = DiskCapacity.available()
@@ -564,6 +557,7 @@ final class AutoCleanupScheduler: ObservableObject {
                                            homebrewCacheRoot: brewRoot)
         }.value
         let after = DiskCapacity.available()
+        if !result.removed.isEmpty { onStorageChanged?() }
         let delta = before.flatMap { old in after.map { $0 - old } }
         let message = Self.message(for: result, freeSpaceChange: delta)
         let record = AutoCleanupHistoryRecord(
@@ -579,7 +573,10 @@ final class AutoCleanupScheduler: ObservableObject {
         defaults.set(message, forKey: Self.lastMessageKey)
         defaults.set(force ? "Manual run" : trigger.title, forKey: Self.lastMessageTriggerKey)
         if !result.removed.isEmpty || !result.failed.isEmpty || !result.skipped.isEmpty {
-            await notify(message)
+            if !(await notify(message)) {
+                defaults.set(message + " Widmut couldn’t show a notification; open Widmut to see this run.",
+                             forKey: Self.lastMessageKey)
+            }
         }
     }
 
@@ -599,6 +596,7 @@ final class AutoCleanupScheduler: ObservableObject {
                                            homebrewCacheRoot: brewRoot)
         }.value
         let after = DiskCapacity.available()
+        if !result.removed.isEmpty { onStorageChanged?() }
         let delta = before.flatMap { old in after.map { $0 - old } }
         let message = Self.message(for: result, freeSpaceChange: delta)
         let record = AutoCleanupHistoryRecord(
@@ -650,14 +648,19 @@ final class AutoCleanupScheduler: ObservableObject {
         return pieces.joined(separator: " ")
     }
 
-    private func notify(_ message: String) async {
+    private func notify(_ message: String) async -> Bool {
         let content = UNMutableNotificationContent()
         content.title = "Widmut finished scheduled cleanup"
         content.body = String(message.prefix(220))
         content.sound = .default
         let request = UNNotificationRequest(identifier: "widmut.auto-cleanup", content: content,
                                             trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false))
-        try? await center.add(request)
+        do {
+            try await center.add(request)
+            return true
+        } catch {
+            return false
+        }
     }
 
     deinit {

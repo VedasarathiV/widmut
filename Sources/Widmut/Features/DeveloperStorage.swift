@@ -105,11 +105,30 @@ enum DockerStorageCommand {
 }
 
 enum DockerStorageContext {
-    static func colimaProfileName(for context: String) -> String? {
-        if context == "colima" { return "default" }
-        guard context.hasPrefix("colima-") else { return nil }
-        let profile = String(context.dropFirst("colima-".count))
-        return ColimaProfileParser.isSafeProfileName(profile) ? profile : nil
+    static func colimaProfileName(for context: String?, endpoint: String? = nil) -> String? {
+        if let context {
+            if context == "colima" { return "default" }
+            if context.hasPrefix("colima-") {
+                let profile = String(context.dropFirst("colima-".count))
+                if ColimaProfileParser.isSafeProfileName(profile) { return profile }
+            }
+        }
+
+        guard let socket = DockerStorageCommand.localSocketPath(from: endpoint) else { return nil }
+        let parts = URL(fileURLWithPath: socket).standardizedFileURL.pathComponents
+        guard parts.last == "docker.sock", let root = parts.lastIndex(of: ".colima") else { return nil }
+        let tail = Array(parts.dropFirst(root + 1))
+        if tail.count == 2, tail[1] == "docker.sock", ColimaProfileParser.isSafeProfileName(tail[0]) {
+            return tail[0]
+        }
+        if tail.count == 4, tail[0] == "_lima", tail[2] == "sock", tail[3] == "docker.sock" {
+            if tail[1] == "colima" { return "default" }
+            if tail[1].hasPrefix("colima-") {
+                let profile = String(tail[1].dropFirst("colima-".count))
+                if ColimaProfileParser.isSafeProfileName(profile) { return profile }
+            }
+        }
+        return nil
     }
 }
 
@@ -163,7 +182,7 @@ enum ColimaProfileParser {
                   let raw = try? JSONDecoder().decode(RawProfile.self, from: data),
                   isSafeProfileName(raw.name) else { return nil }
             let folder = ColimaProfilePathResolver.resolve(name: raw.name)
-            let allocated = folder.map { ColimaProfilePathResolver.allocatedBytes(name: raw.name, folder: $0) }
+            let allocated = folder.flatMap { ColimaProfilePathResolver.allocatedBytes(name: raw.name, folder: $0) }
             return ColimaStorageProfile(name: raw.name, status: raw.status,
                                         diskLimitBytes: raw.disk, runtime: raw.runtime,
                                         allocatedBytes: allocated, folderPath: folder?.path)
@@ -199,14 +218,15 @@ enum ColimaProfilePathResolver {
         return candidates.first { fileManagerDirectoryExists($0) }
     }
 
-    static func allocatedBytes(name: String, folder: URL) -> Int64 {
-        let instanceBytes = FolderSize.of(folder.path)
+    static func allocatedBytes(name: String, folder: URL) -> Int64? {
+        guard let instanceBytes = FolderSize.measure(folder.path) else { return nil }
         let parent = folder.deletingLastPathComponent()
         guard parent.lastPathComponent == "_lima" else { return instanceBytes }
         let disk = parent.appendingPathComponent("_disks", isDirectory: true)
             .appendingPathComponent(limaInstanceName(for: name), isDirectory: true)
         guard fileManagerDirectoryExists(disk) else { return instanceBytes }
-        return instanceBytes + FolderSize.of(disk.path)
+        guard let diskBytes = FolderSize.measure(disk.path) else { return nil }
+        return instanceBytes + diskBytes
     }
 
     static func limaInstanceName(for profileName: String) -> String {
@@ -256,7 +276,7 @@ enum LimaProfileParser {
             guard isSafeInstanceName(raw.name) else { return nil }
             let folder = raw.dir.flatMap(directoryURL)
             if let folder, isExcluded(folder, by: excludedPaths) { return nil }
-            let allocated = folder.map { FolderSize.of($0.path) }
+            let allocated = folder.flatMap { FolderSize.measure($0.path) }
             return LimaStorageProfile(name: raw.name, status: raw.status,
                                       diskLimitBytes: raw.disk, architecture: raw.arch,
                                       vmType: raw.vmType, allocatedBytes: allocated,
@@ -323,6 +343,7 @@ final class DeveloperStorageStore: ObservableObject {
     @Published private(set) var colimaProfiles: [ColimaStorageProfile] = []
     @Published private(set) var colimaLoading = false
     @Published private(set) var colimaAvailable = true
+    @Published private(set) var colimaError: String?
     @Published private(set) var limaProfiles: [LimaStorageProfile] = []
     @Published private(set) var limaLoading = false
     @Published private(set) var limaAvailable = true
@@ -349,6 +370,11 @@ final class DeveloperStorageStore: ObservableObject {
         dockerError = nil
         dockerTask = Task {
             let result = await Task.detached(priority: .utility) { Self.scanDocker() }.value
+            if let profile = result.colimaProfileName,
+               !colimaProfiles.contains(where: { $0.name == profile }), colimaTask == nil {
+                refreshColima()
+            }
+            await colimaTask?.value
             dockerRows = result.rows
             dockerLocalContext = result.localContext
             dockerSocketPath = result.socketPath
@@ -357,7 +383,7 @@ final class DeveloperStorageStore: ObservableObject {
             dockerDetailsError = nil
             dockerDetailsLoaded = false
             dockerError = result.error
-            dockerCheckedAt = result.error == nil ? Date() : dockerCheckedAt
+            dockerCheckedAt = Date()
             dockerLoading = false
             dockerTask = nil
         }
@@ -439,6 +465,7 @@ final class DeveloperStorageStore: ObservableObject {
             let result = await Task.detached(priority: .utility) { Self.scanColima() }.value
             colimaAvailable = result.available
             colimaProfiles = result.profiles
+            colimaError = result.error
             colimaLoading = false
             colimaTask = nil
         }
@@ -497,6 +524,7 @@ final class DeveloperStorageStore: ObservableObject {
     private struct ColimaScan: Sendable {
         let profiles: [ColimaStorageProfile]
         let available: Bool
+        let error: String?
     }
 
     private struct ColimaStartScan: Sendable {
@@ -516,22 +544,21 @@ final class DeveloperStorageStore: ObservableObject {
                          error: "Docker CLI wasn’t found in the standard macOS command paths.")
         }
         let context = activeDockerContextName(docker)
-        let colimaProfile = ProcessInfo.processInfo.environment["DOCKER_HOST"].flatMap { $0.isEmpty ? nil : $0 } == nil
-            ? context.flatMap(DockerStorageContext.colimaProfileName(for:)) : nil
+        let endpoint = activeDockerEndpoint(docker, contextName: context)
+        let colimaProfile = DockerStorageContext.colimaProfileName(for: context, endpoint: endpoint)
         do {
-            let output = try DeveloperStorageCommandRunner.capture(docker, arguments: DockerStorageCommand.usageArguments(), timeout: 30)
+            let output = try BoundedProcessRunner.capture(docker, arguments: DockerStorageCommand.usageArguments(), timeout: 30)
             let rows = DockerUsageParser.parse(output)
             guard !rows.isEmpty else {
                 return .init(rows: [], localContext: nil, socketPath: nil, colimaProfileName: colimaProfile,
                              error: "Docker returned an empty storage summary. Check that the active engine is ready, then refresh.")
             }
-            let endpoint = activeDockerEndpoint(docker, contextName: context)
             return .init(rows: rows, localContext: endpoint.map { DockerStorageCommand.isLocalEndpoint($0) },
                          socketPath: DockerStorageCommand.localSocketPath(from: endpoint),
                          colimaProfileName: colimaProfile, error: nil)
         } catch {
             return .init(rows: [], localContext: nil, socketPath: nil, colimaProfileName: colimaProfile,
-                         error: colimaStoppedMessage(contextName: context)
+                         error: colimaStoppedMessage(contextName: context, endpoint: endpoint)
                             ?? "Docker engine couldn’t return its storage summary: \(error.localizedDescription). Start the active engine and try again.")
         }
     }
@@ -542,7 +569,7 @@ final class DeveloperStorageStore: ObservableObject {
             return .init(success: false, message: "Colima could not be found in the standard macOS command paths.")
         }
         do {
-            _ = try DeveloperStorageCommandRunner.capture(colima, arguments: arguments, timeout: 180)
+            _ = try BoundedProcessRunner.capture(colima, arguments: arguments, timeout: 180)
             return .init(success: true, message: "Colima’s \(profileName) profile started. Widmut is checking Docker storage.")
         } catch {
             return .init(success: false, message: "Couldn’t start Colima’s \(profileName) profile: \(error.localizedDescription)")
@@ -550,7 +577,7 @@ final class DeveloperStorageStore: ObservableObject {
     }
 
     nonisolated private static func activeDockerContextName(_ docker: URL) -> String? {
-        guard let context = try? DeveloperStorageCommandRunner.capture(docker, arguments: ["context", "show"], timeout: 5)
+        guard let context = try? BoundedProcessRunner.capture(docker, arguments: ["context", "show"], timeout: 5)
             .trimmingCharacters(in: .whitespacesAndNewlines),
               context.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil else { return nil }
         return context
@@ -560,18 +587,17 @@ final class DeveloperStorageStore: ObservableObject {
         let environment = ProcessInfo.processInfo.environment
         if let host = environment["DOCKER_HOST"], !host.isEmpty { return host }
         if let contextName {
-            return try? DeveloperStorageCommandRunner.capture(
+            return try? BoundedProcessRunner.capture(
                 docker, arguments: ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}", contextName], timeout: 5
             )
         }
         return nil
     }
 
-    nonisolated private static func colimaStoppedMessage(contextName: String?) -> String? {
-        guard let contextName,
-              let profileName = DockerStorageContext.colimaProfileName(for: contextName),
+    nonisolated private static func colimaStoppedMessage(contextName: String?, endpoint: String?) -> String? {
+        guard let profileName = DockerStorageContext.colimaProfileName(for: contextName, endpoint: endpoint),
               let colima = executableURL(named: "colima"),
-              let output = try? DeveloperStorageCommandRunner.capture(colima, arguments: ["list", "--json"], timeout: 8),
+              let output = try? BoundedProcessRunner.capture(colima, arguments: ["list", "--json"], timeout: 8),
               let profile = ColimaProfileParser.parse(output).first(where: { $0.name == profileName }),
               !profile.status.localizedCaseInsensitiveContains("running") else { return nil }
         return "Colima’s \(profileName) profile is \(profile.status.lowercased()), so Docker can’t report storage. Start that profile, then try again."
@@ -606,7 +632,7 @@ final class DeveloperStorageStore: ObservableObject {
                 return .init(success: false, message: "Widmut couldn’t build a safe request for this image.")
             }
             let freeBefore = DiskCapacity.available()
-            _ = try DeveloperStorageCommandRunner.capture(curl, arguments: arguments, timeout: 48)
+            _ = try BoundedProcessRunner.capture(curl, arguments: arguments, timeout: 48)
             // APFS and container VM accounting can lag the successful Engine response briefly.
             try? await Task.sleep(for: .seconds(2))
             let freeAfter = DiskCapacity.available()
@@ -638,12 +664,12 @@ final class DeveloperStorageStore: ObservableObject {
         guard let versionArguments = DockerStorageCommand.versionAPIArguments(socketPath: socketPath) else {
             throw DeveloperStorageError.invalidOutput
         }
-        let versionOutput = try DeveloperStorageCommandRunner.capture(curl, arguments: versionArguments, timeout: 10)
+        let versionOutput = try BoundedProcessRunner.capture(curl, arguments: versionArguments, timeout: 10)
         guard let version = DockerStorageCommand.apiVersion(from: versionOutput),
               let arguments = DockerStorageCommand.detailedAPIArguments(socketPath: socketPath, apiVersion: version) else {
             throw DeveloperStorageError.invalidOutput
         }
-        let output = try DeveloperStorageCommandRunner.capture(curl, arguments: arguments, timeout: 48)
+        let output = try BoundedProcessRunner.capture(curl, arguments: arguments, timeout: 48)
         guard let objects = DockerStorageDetailParser.parse(Data(output.utf8)) else {
             throw DeveloperStorageError.invalidOutput
         }
@@ -651,11 +677,16 @@ final class DeveloperStorageStore: ObservableObject {
     }
 
     nonisolated private static func scanColima() -> ColimaScan {
-        guard let colima = executableURL(named: "colima") else { return .init(profiles: [], available: false) }
-        guard let output = try? DeveloperStorageCommandRunner.capture(colima, arguments: ["list", "--json"], timeout: 8) else {
-            return .init(profiles: [], available: true)
+        guard let colima = executableURL(named: "colima") else {
+            return .init(profiles: [], available: false, error: nil)
         }
-        return .init(profiles: ColimaProfileParser.parse(output), available: true)
+        do {
+            let output = try BoundedProcessRunner.capture(colima, arguments: ["list", "--json"], timeout: 8)
+            return .init(profiles: ColimaProfileParser.parse(output), available: true, error: nil)
+        } catch {
+            return .init(profiles: [], available: true,
+                         error: "Colima couldn’t list its profiles. Check the Colima installation and try again.")
+        }
     }
 
     nonisolated private static func scanLima() -> LimaScan {
@@ -663,7 +694,7 @@ final class DeveloperStorageStore: ObservableObject {
             return .init(profiles: [], available: false, error: nil)
         }
         do {
-            let output = try DeveloperStorageCommandRunner.capture(limactl, arguments: LimaStorageCommand.listArguments(), timeout: 8)
+            let output = try BoundedProcessRunner.capture(limactl, arguments: LimaStorageCommand.listArguments(), timeout: 8)
             let profiles = LimaProfileParser.parse(output, excludingDirectories: ColimaProfilePathResolver.profileRoots())
             return .init(profiles: profiles, available: true, error: nil)
         } catch {
@@ -681,7 +712,7 @@ final class DeveloperStorageStore: ObservableObject {
     }
 }
 
-private enum DeveloperStorageCommandRunner {
+enum BoundedProcessRunner {
     static func capture(_ executable: URL, arguments: [String], timeout: TimeInterval) throws -> String {
         let process = Process()
         process.executableURL = executable
@@ -751,6 +782,18 @@ struct ContainerStorageCard: View {
     @State private var showsDockerReview = false
 
     private var buildCache: DockerUsageRow? { store.dockerRows.first { $0.type.localizedCaseInsensitiveContains("build cache") } }
+    private var dockerStatusTitle: String {
+        if store.dockerLoading { return "Checking" }
+        if store.stoppedActiveColimaProfile != nil { return "Colima stopped" }
+        if store.dockerError != nil { return "Unavailable" }
+        return store.dockerRows.isEmpty ? "Ready" : "Connected"
+    }
+    private var dockerStatusColor: Color {
+        if store.dockerLoading { return Glow.blue.color }
+        if store.stoppedActiveColimaProfile != nil { return Glow.ember.color }
+        if store.dockerError != nil { return Theme.danger }
+        return Theme.accent
+    }
     private var canPruneBuildCache: Bool {
         store.dockerLocalContext == true && (buildCache?.reclaimableBytes ?? 0) > 0
     }
@@ -762,7 +805,7 @@ struct ContainerStorageCard: View {
                     Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(Glow.lime.color)
                     Text("Docker & VM storage").cardTitle()
                     Spacer()
-                    Tag(text: "Measured on request", color: Theme.secondaryText)
+                    Tag(text: dockerStatusTitle, color: dockerStatusColor)
                 }
                 HStack(alignment: .top, spacing: 22) {
                     dockerSection
@@ -797,6 +840,7 @@ struct ContainerStorageCard: View {
                     .buttonStyle(.pillSecondary)
                     .disabled(store.dockerStartingProfile != nil)
                 }
+                if let checked = store.dockerCheckedAt { CheckedAgo(date: checked) }
                 if let message = store.dockerStartMessage {
                     Text(message).font(.system(size: 10.5))
                         .foregroundStyle(store.dockerStartFailed ? Theme.danger : Theme.secondaryText)
@@ -868,6 +912,8 @@ struct ContainerStorageCard: View {
             Text("Colima").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Theme.secondaryText)
             if !store.colimaAvailable {
                 Text("Colima isn’t installed.").font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
+            } else if let error = store.colimaError {
+                Text(error).font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
             } else if store.colimaProfiles.isEmpty && !store.colimaLoading {
                 Text("No Colima profiles found.").font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)
             } else {
@@ -949,6 +995,7 @@ struct ContainerStorageCard: View {
             guard let docker = DeveloperStorageStore.dockerExecutableURL() else { return }
             model.runExternal("Clearing Docker build cache", executable: docker,
                               args: DockerStorageCommand.pruneBuildCacheArguments()) {
+                model.storageDidChange()
                 store.scanDocker()
             }
         }

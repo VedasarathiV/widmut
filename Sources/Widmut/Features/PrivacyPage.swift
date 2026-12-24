@@ -459,6 +459,18 @@ enum AppleIntelligence {
         "com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive",
     ]
 
+    /// UAF model-set names do not always match the asset type used by the
+    /// inventory. Keep the mapping explicit and verify it before requesting a
+    /// reset so a changed Apple catalog is left alone.
+    private static let assetTypes = [
+        "com.apple.modelcatalog": "com.apple.MobileAsset.UAF.FM.GenerativeModels",
+        "com.apple.MobileAsset.UAF.FM.Visual": "com.apple.MobileAsset.UAF.FM.Visual",
+        "com.apple.MobileAsset.UAF.FM.CodeLM": "com.apple.MobileAsset.UAF.FM.CodeLM",
+        "com.apple.MobileAsset.UAF.FM.Overrides": "com.apple.MobileAsset.UAF.FM.Overrides",
+        "com.apple.MobileAsset.UAF.Photos.MagicCleanup": "com.apple.MobileAsset.UAF.Photos.MagicCleanup",
+        "com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive": "com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive",
+    ]
+
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.AppleIntelligence-Settings.extension")!
 
     struct StorageSnapshot: Equatable, Sendable {
@@ -470,8 +482,23 @@ enum AppleIntelligence {
         var purgeableSetCount: Int { purgeTargets.count }
 
         var canRequestPurge: Bool {
-            (bytes ?? 0) > 0 && !purgeTargets.isEmpty
+            guard inventoryAvailable, !purgeTargets.isEmpty else { return false }
+            return bytes.map { $0 > 0 } ?? true
         }
+    }
+
+    struct PurgeFailure: Sendable {
+        let assetSet: String
+        let isLocked: Bool
+        let reason: String
+    }
+
+    struct PurgeReport: Sendable {
+        let attemptedCount: Int
+        let acceptedCount: Int
+        let failures: [PurgeFailure]
+
+        var lockedCount: Int { failures.filter(\.isLocked).count }
     }
 
     private final class StorageSnapshotGate: @unchecked Sendable {
@@ -496,25 +523,111 @@ enum AppleIntelligence {
         modelSets.filter(availableSets.contains)
     }
 
-    /// Total bytes of on-device Apple Intelligence models, using per-set status from Apple's
-    /// asset service first, then falling back to filesystem checks for the known model folders.
+    private static func verifiedPurgeTargets(from availableSets: Set<String>) -> [String] {
+        purgeTargets(from: availableSets).filter { set in
+            guard let expectedType = assetTypes[set] else { return false }
+            return UAFAssetType(set) == expectedType
+        }
+    }
+
+    private static func inventoryBytesByAssetType(_ info: [AnyHashable: Any]) -> (bytes: [String: Int64], complete: Bool)? {
+        guard let assets = info["SystemAssets"] as? [[String: Any]] else { return nil }
+        var result: [String: Int64] = [:]
+        var complete = true
+        let relevantTypes = Set(assetTypes.values)
+        for asset in assets where asset["isPresentOnDevice"] as? Bool == true {
+            guard let metadata = asset["metadata"] as? [String: Any],
+                  let assetType = metadata["AssetType"] as? String,
+                  relevantTypes.contains(assetType) else { continue }
+            let rawSize = metadata["com.apple.UnifiedAssetFramework.UnarchivedSize"]
+                ?? metadata["_UnarchivedSize"]
+            let size: Int64?
+            if let value = rawSize as? NSNumber {
+                size = value.int64Value
+            } else if let value = rawSize as? String {
+                size = Int64(value)
+            } else {
+                size = nil
+            }
+            if let size, size >= 0 {
+                result[assetType, default: 0] += size
+            } else {
+                complete = false
+            }
+        }
+        return (result, complete)
+    }
+
+    /// Total bytes of on-device Apple Intelligence models, preferring Apple's
+    /// inventory because per-set status can report zero for installed models.
     static func storageSnapshot() -> StorageSnapshot {
+        guard UAFLoad() else {
+            return .init(bytes: nil, isEstimate: false, inventoryAvailable: false, purgeTargets: [])
+        }
         let availableSets = Set(UAFAllModelSets())
-        let purgeTargets = purgeTargets(from: availableSets)
-        let measured = purgeTargets.map { UAFDownloadedBytes($0, nil) }.filter { $0 >= 0 }
-        if !measured.isEmpty {
-            let bytes = measured.reduce(Int64(0), +)
+        let purgeTargets = verifiedPurgeTargets(from: availableSets)
+        var inventoryError: NSError?
+        let inventory = UAFInformation(&inventoryError)
+        if let inventory, let measured = inventoryBytesByAssetType(inventory) {
+            let bytes = purgeTargets.reduce(Int64(0)) { total, set in
+                total + (assetTypes[set].flatMap { measured.bytes[$0] } ?? 0)
+            }
+            if bytes > 0 && measured.complete {
+                return .init(bytes: bytes, isEstimate: false, inventoryAvailable: true,
+                             purgeTargets: purgeTargets)
+            }
+            let folderBytes = estimatedFolderBytes(for: purgeTargets)
+            return .init(bytes: folderBytes.map { $0 > 0 ? $0 : 0 }, isEstimate: folderBytes.map { $0 > 0 } ?? false,
+                         inventoryAvailable: true, purgeTargets: purgeTargets)
+        }
+
+        // Older releases may not return the richer SystemAssets inventory.
+        // Treat a zero byte status as unknown when the model folder still has
+        // content; some macOS builds report installed sets as zero here.
+        let measured = purgeTargets.map { UAFDownloadedBytes($0, nil) }
+        let statusLooksComplete = !measured.isEmpty && measured.allSatisfy({ $0 >= 0 }) &&
+            !zip(purgeTargets, measured).contains { pair in
+                let (set, reportedBytes) = pair
+                return reportedBytes == 0 && assetTypes[set].map(folderHasFiles(for:)) == true
+            }
+        if statusLooksComplete {
+            let bytes = zip(purgeTargets, measured).reduce(Int64(0)) { total, pair in
+                let (_, reportedBytes) = pair
+                return total + reportedBytes
+            }
             return .init(bytes: bytes, isEstimate: false,
                          inventoryAvailable: !availableSets.isEmpty, purgeTargets: purgeTargets)
         }
-        let present = modelFolders.filter { FileManager.default.fileExists(atPath: $0) }
-        guard !present.isEmpty else {
+        guard let folderBytes = estimatedFolderBytes(for: purgeTargets), folderBytes > 0 else {
             return .init(bytes: nil, isEstimate: false,
                          inventoryAvailable: !availableSets.isEmpty, purgeTargets: purgeTargets)
         }
-        let fbytes = present.map { FolderSize.of($0) }.reduce(0, +)
-        return .init(bytes: fbytes > 0 ? fbytes : nil, isEstimate: true,
+        return .init(bytes: folderBytes, isEstimate: true,
                      inventoryAvailable: !availableSets.isEmpty, purgeTargets: purgeTargets)
+    }
+
+    private static func estimatedFolderBytes(for sets: [String]) -> Int64? {
+        let folders = Set(sets.compactMap { assetTypes[$0] }).map(folderURL(for:))
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        var total: Int64 = 0
+        for folder in folders {
+            guard let bytes = FolderSize.measure(folder.path) else { return nil }
+            total += bytes
+        }
+        return total
+    }
+
+    private static func folderURL(for assetType: String) -> URL {
+        URL(fileURLWithPath: "/System/Library/AssetsV2/" + assetType.replacingOccurrences(of: ".", with: "_"))
+    }
+
+    private static func folderHasFiles(for assetType: String) -> Bool {
+        let folder = folderURL(for: assetType)
+        guard let entries = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
+        return entries.contains { $0 != "purpose_auto" } ||
+            ((try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("purpose_auto").path))?.contains {
+                !$0.hasSuffix(".xml") && !$0.hasSuffix(".xml.purged")
+            } ?? false)
     }
 
     /// The private inventory call can hang on some macOS versions. Bound the wait so the card
@@ -531,9 +644,9 @@ enum AppleIntelligence {
         }
     }
 
-    /// Asks Apple's asset service (com.apple.siri.uaf.subscription.service) via XPC to purge
-    /// only model sets that appear in Apple's current inventory and Widmut's narrow allowlist.
-    static func purgeModels(completion: @escaping (Result<Int, Error>) -> Void) {
+    /// Sends one request per allowlisted asset set. Apple can reject a set
+    /// while it is locked without blocking the remaining requests.
+    static func purgeModels(completion: @escaping (Result<PurgeReport, Error>) -> Void) {
         Task {
             guard UAFLoad() else {
                 DispatchQueue.main.async { completion(.failure(AppleIntelligenceError.inventoryUnavailable)) }
@@ -548,90 +661,33 @@ enum AppleIntelligence {
                 return
             }
             let targets = snapshot.purgeTargets
-            UAFResetAssetSets(targets) { error in
-                DispatchQueue.main.async {
-                    if let error {
-                        completion(.failure(error))
-                    } else {
-                        completion(.success(targets.count))
+            var failures: [PurgeFailure] = []
+            var acceptedCount = 0
+            for target in targets {
+                let failure = await withCheckedContinuation { continuation in
+                    UAFResetAssetSets([target]) { error in
+                        guard let error else {
+                            continuation.resume(returning: nil as PurgeFailure?)
+                            return
+                        }
+                        let nsError = error as NSError
+                        let description = nsError.localizedDescription
+                        let locked = nsError.userInfo["currentLockUsage"] != nil ||
+                            description.localizedCaseInsensitiveContains("current locks")
+                        continuation.resume(returning: PurgeFailure(
+                            assetSet: target,
+                            isLocked: locked,
+                            reason: description
+                        ))
                     }
                 }
+                if let failure { failures.append(failure) } else { acceptedCount += 1 }
             }
+            let report = PurgeReport(attemptedCount: targets.count, acceptedCount: acceptedCount, failures: failures)
+            DispatchQueue.main.async { completion(.success(report)) }
         }
     }
 
-    /// Generates a configuration profile (.mobileconfig) that disables Apple Intelligence
-    /// system-wide and prevents background daemons from re-downloading model sets.
-    static func generateDisableProfile() throws -> URL {
-        let identifier = "io.widmut.mac.disableai"
-        let downloadDomain = "com.apple.MobileAsset"
-        let blockedURL = "https://127.0.0.1:9/widmut-blocked/"
-
-        let restrictions: [String: Any] = [
-            "PayloadType": "com.apple.applicationaccess",
-            "PayloadVersion": 1,
-            "PayloadIdentifier": identifier + ".restrictions",
-            "PayloadUUID": UUID().uuidString,
-            "PayloadDisplayName": "Apple Intelligence Restrictions",
-            "allowAssistant": false,
-            "allowWritingTools": false,
-            "allowGenmoji": false,
-            "allowImagePlayground": false,
-            "allowImageWand": false,
-            "allowMailSummary": false,
-            "allowSafariSummary": false,
-            "allowNotesTranscriptionSummary": false,
-            "allowVisualIntelligenceSummary": false,
-            "allowExternalIntelligenceIntegrations": false,
-            "allowExternalIntelligenceIntegrationsSignIn": false,
-        ]
-
-        var forcedMobileAsset: [String: Any] = [:]
-        let assetTypes = [
-            "com.apple.MobileAsset.UAF.FM.GenerativeModels",
-            "com.apple.MobileAsset.UAF.FM.Visual",
-            "com.apple.MobileAsset.UAF.FM.CodeLM",
-            "com.apple.MobileAsset.UAF.Photos.MagicCleanup",
-            "com.apple.MobileAsset.UAF.Photos.SpatialPhotosRelive",
-        ]
-        for t in assetTypes {
-            forcedMobileAsset["DownloadServerBaseURLOverride-" + t] = blockedURL
-        }
-
-        let preferencesPayload: [String: Any] = [
-            "PayloadType": "com.apple.ManagedClient.preferences",
-            "PayloadVersion": 1,
-            "PayloadIdentifier": identifier + ".preferences.MobileAsset",
-            "PayloadUUID": UUID().uuidString,
-            "PayloadDisplayName": "Block Model Downloads",
-            "PayloadContent": [
-                downloadDomain: [
-                    "Forced": [
-                        ["mcx_preference_settings": forcedMobileAsset]
-                    ]
-                ]
-            ]
-        ]
-
-        let profile: [String: Any] = [
-            "PayloadType": "Configuration",
-            "PayloadVersion": 1,
-            "PayloadIdentifier": identifier,
-            "PayloadUUID": UUID().uuidString,
-            "PayloadDisplayName": "Disable Apple Intelligence (Widmut)",
-            "PayloadDescription": "Turns off Apple Intelligence features and blocks models from downloading automatically. Remove profile to undo.",
-            "PayloadOrganization": "Widmut",
-            "PayloadScope": "System",
-            "PayloadRemovalDisallowed": false,
-            "PayloadContent": [restrictions, preferencesPayload]
-        ]
-
-        let data = try PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0)
-        let file = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Downloads/Widmut-Disable-Apple-Intelligence.mobileconfig")
-        try data.write(to: file)
-        return file
-    }
 }
 
 private enum AppleIntelligenceError: LocalizedError {

@@ -105,6 +105,7 @@ final class AppModel: ObservableObject {
         optimize.onBusyChange = { [weak self] in self?.mark(.optimize, $0) }
         leftovers.onBusyChange = { [weak self] in self?.mark(.uninstall, $0) }
         diskMap.onBusyChange = { [weak self] in self?.mark(.storage, $0) }
+        autoCleanup.onStorageChanged = { [weak self] in self?.storageDidChange() }
         Task { await refreshStale() }
         storageAlerts.start()
         if !Self.reviewMode {
@@ -122,7 +123,12 @@ final class AppModel: ObservableObject {
 
     /// Review snapshots, the demo tour and replayed runs show what is cached; they never start Mole.
     nonisolated static var reviewMode: Bool {
-        ["snapshot", "tour", "replayRun", "scanPreview"].contains { UserDefaults.standard.string(forKey: $0) != nil }
+        #if DEBUG
+        ["snapshot", "snapshotAbout", "tour", "replayRun", "scanPreview"]
+            .contains { UserDefaults.standard.string(forKey: $0) != nil }
+        #else
+        false
+        #endif
     }
 
     /// Last results come from the cache at once. Only the page the user is looking at refreshes
@@ -134,7 +140,9 @@ final class AppModel: ObservableObject {
         switch page {
         case .cleanup:
             await clean.refreshIfStale()
-        case .recovery:
+        case .overview, .recovery:
+            // Populate the Overview’s cleanup and storage cards on first launch. Both scans are
+            // read-only and run concurrently; cached results remain visible while either refreshes.
             async let cleanup: Void = clean.refreshIfStale()
             async let storage: Void = diskMap.refreshIfStale()
             _ = await (cleanup, storage)
@@ -147,13 +155,21 @@ final class AppModel: ObservableObject {
             await diskMap.refreshIfStale()
         case .models:
             await localAI.refreshIfStale()
-        case .overview, .privacy, .activity, .settings:
+        case .privacy, .activity, .settings:
             break
         }
     }
 
     private func mark(_ page: Page, _ on: Bool) {
         if on { busy.insert(page) } else { busy.remove(page) }
+    }
+
+    /// A successful filesystem action invalidates prior storage sizes immediately. Refresh only
+    /// when that view is visible; elsewhere the next visit starts from a fresh scan.
+    func storageDidChange() {
+        diskMap.invalidate()
+        if page == .storage { diskMap.show() }
+        else if page == .recovery { diskMap.jump(to: nil) }
     }
 
     /// Starts a Mole command in the run sheet. `onFinish` runs after the user closes the sheet.

@@ -21,7 +21,10 @@ enum Haptics {
 /// app's uninstaller removes it). Pages show it at once; the visible page refreshes the result
 /// when it is older than `staleAfter`.
 enum ResultCache {
-    static let staleAfter: TimeInterval = 6 * 3600
+    /// Keep the on-screen snapshot responsive, then refresh it in the background soon enough
+    /// that cleanup done elsewhere on the Mac does not leave a half-day-old estimate.
+    static let staleAfter: TimeInterval = 5 * 60
+    static let failedScanRetryAfter: TimeInterval = 45
     static let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent(Bundle.main.bundleIdentifier ?? "io.widmut.mac")
 
@@ -45,13 +48,17 @@ enum ResultCache {
                                                 ofItemAtPath: folder.appendingPathComponent(key).path)
     }
 
-    /// When a scan was last started, kept on disk so a scan that keeps failing (a scan folder
-    /// that times out) is not walked again on every launch.
+    /// When a scan was last started, kept on disk to avoid repeatedly walking a folder that
+    /// consistently times out during app launch.
     static func lastAttempt(_ key: String) -> Date? { load(key + ".attempt")?.date }
     static func noteAttempt(_ key: String) { save(Data(), as: key + ".attempt") }
 
     static func isStale(_ date: Date?) -> Bool {
-        date.map { Date().timeIntervalSince($0) > staleAfter } ?? true
+        isStale(date, after: staleAfter)
+    }
+
+    static func isStale(_ date: Date?, after interval: TimeInterval) -> Bool {
+        date.map { Date().timeIntervalSince($0) > interval } ?? true
     }
 }
 
@@ -105,15 +112,16 @@ final class Scan<Report>: ObservableObject {
         self.usableAfterFailure = usableAfterFailure
         cacheKey = args.joined(separator: " ")
         // `-scanPreview 1`: every page looks mid-scan, for reviewing the scanning state; Mole never starts.
-        scanning = UserDefaults.standard.bool(forKey: "scanPreview")
+        scanning = AppModel.reviewMode && UserDefaults.standard.bool(forKey: "scanPreview")
         if let saved = ResultCache.load(cacheKey) {
             report = parse(String(decoding: saved.data, as: UTF8.self))
             finishedAt = saved.date
         }
     }
 
-    /// The newest result: the finished report, or what the running scan found so far.
-    var current: Report? { scanning ? (live ?? report) : report }
+    /// The current run's result while scanning; a previous cached report never masquerades as
+    /// progress from a scan that has not produced any live output yet.
+    var current: Report? { scanning ? live : report }
 
     func startIfNeeded() { if report == nil, error == nil { start() } }
 
@@ -123,22 +131,37 @@ final class Scan<Report>: ObservableObject {
         run += 1
         let current = run
         task = Task {
-            await perform()
+            await perform(runID: current)
             if run == current { task = nil }
         }
     }
 
     /// Scans again when there is no result yet or it is old; returns once the scan is done.
     func refreshIfStale() async {
-        guard task != nil || (ResultCache.isStale(finishedAt) && ResultCache.isStale(ResultCache.lastAttempt(cacheKey))) else { return }
+        if let task {
+            await task.value
+            return
+        }
+        let lastAttempt = ResultCache.lastAttempt(cacheKey)
+        let shouldRefresh = error == nil
+            ? ResultCache.isStale(finishedAt) && ResultCache.isStale(lastAttempt)
+            : ResultCache.isStale(lastAttempt, after: ResultCache.failedScanRetryAfter)
+        guard shouldRefresh else { return }
         start()
         await task?.value
     }
 
     /// Stops a running scan and keeps the previous result.
     func cancel() {
+        guard let activeTask = task else { return }
         run += 1
-        task?.cancel()
+        task = nil
+        activeTask.cancel()
+        scanning = false
+        live = nil
+        section = ""
+        status = ""
+        onBusyChange?(false)
     }
 
     /// Adjusts the last result after the app changed something itself (for example trashed items).
@@ -150,7 +173,8 @@ final class Scan<Report>: ObservableObject {
         ResultCache.markStale(cacheKey)
     }
 
-    private func perform() async {
+    private func perform(runID: Int) async {
+        guard runID == run else { return }
         scanning = true
         error = nil
         live = nil
@@ -161,20 +185,26 @@ final class Scan<Report>: ObservableObject {
         lastParse = .distantPast
         startedAt = Date()
         onBusyChange?(true)
-        let watcher = progressFile.map(watch)
+        let watcher = progressFile.map { watch($0, runID: runID) }
         defer {
             watcher?.cancel()
-            scanning = false
-            onBusyChange?(false)
+            if runID == run {
+                scanning = false
+                onBusyChange?(false)
+            }
         }
         do {
-            let data = try await Mole.capture(args) { [weak self] line in self?.ingest(line) }
+            let data = try await Mole.capture(args) { [weak self] line in
+                guard let self, self.run == runID else { return }
+                self.ingest(line)
+            }
             // Stopped after Mole finished but before this resumed: keep the previous result.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, runID == run else { return }
             report = parse(String(decoding: data, as: UTF8.self))
             finishedAt = Date()
             ResultCache.save(data, as: cacheKey)
         } catch let failure as MoleError where failure.code == 1 && !Task.isCancelled {
+            guard runID == run else { return }
             // Mole finished but could not check everything: keep what it found, its warnings included.
             let partial = parse(String(decoding: failure.output, as: UTF8.self))
             if usableAfterFailure?(partial) == true {
@@ -186,7 +216,7 @@ final class Scan<Report>: ObservableObject {
             }
         } catch {
             // A stopped scan is not an error; the last good result stays.
-            if !Task.isCancelled { self.error = error.localizedDescription }
+            if !Task.isCancelled, runID == run { self.error = error.localizedDescription }
         }
     }
 
@@ -208,11 +238,13 @@ final class Scan<Report>: ObservableObject {
         }
     }
 
-    private func watch(_ url: URL) -> Task<Void, Never> {
+    private func watch(_ url: URL, runID: Int) -> Task<Void, Never> {
         Task { [weak self] in
             while !Task.isCancelled {
                 let path = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !path.isEmpty { self?.status = (path as NSString).abbreviatingWithTildeInPath }
+                if !path.isEmpty, self?.run == runID {
+                    self?.status = (path as NSString).abbreviatingWithTildeInPath
+                }
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
@@ -240,6 +272,70 @@ struct CheckedAgo: View {
     }
 }
 
+/// A shared reading of scan state. A failed refresh with cached data explicitly says the old
+/// result is still on screen; it never makes that result look newly measured.
+struct ScanFreshness: View {
+    var scanning = false
+    var startedAt: Date?
+    var checkedAt: Date?
+    var error: String?
+    var showUnchecked = false
+
+    var body: some View {
+        Group {
+            if scanning {
+                if let startedAt {
+                    ScanningBadge(started: startedAt)
+                } else {
+                    Label("Checking…", systemImage: "arrow.clockwise")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Glow.blue.color)
+                }
+            } else if let error {
+                HStack(spacing: 6) {
+                    Label(checkedAt == nil ? "Unavailable" : "Showing last result",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Theme.danger)
+                    if let checkedAt { CheckedAgo(date: checkedAt) }
+                }
+                .help(error)
+            } else if let checkedAt {
+                CheckedAgo(date: checkedAt)
+            } else if showUnchecked {
+                Text("Not checked yet").caption()
+            }
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct ScanIssueNotice: View {
+    let message: String
+    let hasPreviousResult: Bool
+    let retry: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.danger).padding(.top, 2)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(hasPreviousResult ? "Refresh failed · showing the last result" : "This check didn’t finish")
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.primaryText)
+                Text(message).font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button("Try again", action: retry).buttonStyle(.pillSecondary).controlSize(.small)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.danger.opacity(0.07)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Theme.danger.opacity(0.18)))
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// The large hero card at the top of every tool page. While Mole scans it shows the total
 /// found so far, the section Mole is in and how long it has been running.
 struct HeroCard<Actions: View>: View {
@@ -264,11 +360,9 @@ struct HeroCard<Actions: View>: View {
                 HStack {
                     Text(label).cardTitle()
                     Spacer()
-                    if scanning {
-                        ScanningBadge(started: started).transition(.blurFade)
-                    } else if let checked {
-                        CheckedAgo(date: checked).transition(.blurFade)
-                    }
+                    ScanFreshness(scanning: scanning, startedAt: started, checkedAt: checked, error: error,
+                                  showUnchecked: checked == nil && error == nil)
+                        .transition(.blurFade)
                 }
                 .frame(height: 28)
                 HStack(alignment: .bottom, spacing: 16) {
@@ -287,15 +381,15 @@ struct HeroCard<Actions: View>: View {
     }
 
     @ViewBuilder private var value: some View {
-        if let error, !scanning {
+        if let bytes, !(scanning && bytes == 0) {
+            MetricValue(value: bytes.metric.value, unit: bytes.metric.unit + (atLeast ? "+" : ""), dot: 7, live: scanning)
+        } else if scanning {
+            Text("Looking…").font(.system(size: 26, weight: .medium)).shimmer()
+        } else if let error {
             Label("Widmut could not finish", systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 24, weight: .semibold))
                 .symbolRenderingMode(.multicolor)
                 .help(error)
-        } else if let bytes, !(scanning && bytes == 0) {
-            MetricValue(value: bytes.metric.value, unit: bytes.metric.unit + (atLeast ? "+" : ""), dot: 7, live: scanning)
-        } else if scanning {
-            Text("Looking…").font(.system(size: 26, weight: .medium)).shimmer()
         } else {
             Text("Not scanned yet").font(.system(size: 26, weight: .medium))
         }
@@ -308,7 +402,8 @@ struct HeroCard<Actions: View>: View {
                 .contentTransition(.opacity)
                 .animation(Motion.quick, value: progress)
         } else if let error {
-            Text(error).font(.system(size: 12)).foregroundStyle(Theme.danger).lineLimit(2)
+            Text(checked == nil ? error : "Showing the last successful result. \(error)")
+                .font(.system(size: 12)).foregroundStyle(Theme.danger).lineLimit(2)
         } else {
             Text(detail).caption().lineLimit(2)
         }

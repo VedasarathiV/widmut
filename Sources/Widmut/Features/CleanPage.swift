@@ -99,6 +99,7 @@ struct CleanPage: View {
                         button: "Clean") {
             model.run("Cleaning your Mac", ["clean"], plan: scan.report?.total,
                       responders: [.when("System caches need sudo", send: includeSystem ? "\r" : " ")]) {
+                model.storageDidChange()
                 scan.start()
             }
         }
@@ -132,11 +133,10 @@ struct OptimizePage: View {
                     HStack {
                         Text("Maintenance").cardTitle()
                         Spacer()
-                        if scan.scanning {
-                            ScanningBadge(started: scan.startedAt).transition(.blurFade)
-                        } else if let at = scan.finishedAt {
-                            CheckedAgo(date: at).transition(.blurFade)
-                        }
+                        ScanFreshness(scanning: scan.scanning, startedAt: scan.startedAt,
+                                      checkedAt: scan.finishedAt, error: scan.error,
+                                      showUnchecked: scan.report == nil && scan.error == nil)
+                            .transition(.blurFade)
                     }
                     .frame(height: 28)
                     HStack(alignment: .bottom, spacing: 16) {
@@ -161,7 +161,10 @@ struct OptimizePage: View {
                         HStack(spacing: 10) {
                             ScanButton(scanning: scan.scanning, title: "Recheck", start: scan.start, stop: scan.cancel)
                             Button("Speed Up") {
-                                model.run("Optimizing", ["optimize"]) { scan.start() }
+                                model.run("Optimizing", ["optimize"]) {
+                                    model.storageDidChange()
+                                    scan.start()
+                                }
                             }
                             .buttonStyle(.pill).disabled(scan.scanning || scan.report == nil)
                         }

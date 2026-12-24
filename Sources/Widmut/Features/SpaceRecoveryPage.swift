@@ -111,10 +111,11 @@ struct SpaceRecoveryPage: View {
                 ? "Estimated: \(bytes.bytesText)\(report?.potentialIsLowerBound == true ? "+" : "")" : "Nothing to clean",
             detail: clean.scanning
                 ? clean.status.isEmpty ? "Widmut is checking its supported cleanup categories." : clean.status
-                : clean.error ?? (report?.tally.map { "\($0) found in supported categories. Preview them first; actual free-space change can differ." }
+                : clean.error.map { report == nil ? $0 : "Showing the last successful estimate. \($0)" }
+                    ?? (report?.tally.map { "\($0) found in supported categories. Preview them first; actual free-space change can differ." }
                     ?? "Preview supported caches and logs before deciding what to remove."),
-            status: clean.scanning ? "Scanning" : report == nil ? "Ready" : "Preview available",
-            statusColor: clean.scanning ? Glow.blue.color : clean.error == nil ? Theme.accent : Theme.danger,
+            status: clean.scanning ? "Scanning" : clean.error != nil ? (report == nil ? "Needs attention" : "Showing last result") : report == nil ? "Not checked" : "Preview available",
+            statusColor: clean.scanning ? Glow.blue.color : clean.error != nil ? (report == nil ? Theme.danger : Glow.ember.color) : Theme.accent,
             actionTitle: "Review cleanup",
             action: { withAnimation(Motion.page) { model.page = .cleanup } }
         )
@@ -140,6 +141,8 @@ struct SpaceRecoveryPage: View {
             detail = "Widmut is measuring the whole-Mac overview. Large folders may take a little while."
         } else if let error = map.error, !checked {
             detail = error
+        } else if let error = map.error {
+            detail = "Showing the last successful map. \(error)"
         } else if !checked {
             detail = "Scan the whole Mac to find caches, simulators, and developer leftovers you can review."
         } else if let largest {
@@ -155,8 +158,8 @@ struct SpaceRecoveryPage: View {
             eyebrow: map.loading && !checked ? "Mapping your Mac…" : "Storage overview",
             value: value,
             detail: detail,
-            status: map.loading ? "Scanning" : map.error != nil && !checked ? "Needs attention" : checked ? "Review available" : "Ready",
-            statusColor: map.loading ? Glow.blue.color : map.error != nil && !checked ? Theme.danger : Theme.accent,
+            status: map.loading ? "Scanning" : map.error != nil ? (checked ? "Showing last result" : "Needs attention") : checked ? "Review available" : "Not checked",
+            statusColor: map.loading ? Glow.blue.color : map.error != nil ? (checked ? Glow.ember.color : Theme.danger) : Theme.accent,
             actionTitle: "Review storage",
             action: { withAnimation(Motion.page) { model.page = .storage } }
         )

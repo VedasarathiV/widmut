@@ -80,7 +80,8 @@ final class HomebrewFormulaCatalog: ObservableObject {
     @Published private(set) var loading = false
     @Published private(set) var loadingSizes = false
     @Published private(set) var error: String?
-    private(set) var checkedAt: Date?
+    @Published private(set) var checkedAt: Date?
+    @Published private(set) var startedAt = Date()
     private static let cacheKey = "homebrew.formula.list"
     private var loadTask: Task<Void, Never>?
 
@@ -114,14 +115,20 @@ final class HomebrewFormulaCatalog: ObservableObject {
     }
 
     func refreshIfStale(force: Bool = false) async {
-        guard force || ResultCache.isStale(checkedAt) else { return }
+        let lastAttempt = ResultCache.lastAttempt(Self.cacheKey)
+        let shouldRefresh = error == nil
+            ? ResultCache.isStale(checkedAt) && ResultCache.isStale(lastAttempt)
+            : ResultCache.isStale(lastAttempt, after: ResultCache.failedScanRetryAfter)
+        guard force || shouldRefresh else { return }
         await load()
     }
 
     private func fetch() async {
         loading = true
+        startedAt = Date()
         loadingSizes = true
         error = nil
+        ResultCache.noteAttempt(Self.cacheKey)
         defer { loading = false; loadingSizes = false }
         guard let brew = Self.executableURL() else {
             error = "Homebrew wasn’t found in the usual install folders or your PATH."
@@ -158,22 +165,11 @@ final class HomebrewFormulaCatalog: ObservableObject {
     }
 
     nonisolated private static func output(using brew: URL, arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = brew
-        process.arguments = arguments
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let pid = process.processIdentifier
-        Mole.track(pid: pid)
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        Mole.untrack(pid: pid)
-        guard process.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else {
+        do {
+            return try BoundedProcessRunner.capture(brew, arguments: arguments, timeout: 45)
+        } catch {
             throw HomebrewFormulaCatalogError.listFailed
         }
-        return text
     }
 }
 
@@ -200,7 +196,9 @@ struct HomebrewPackagesView: View {
             HStack(spacing: 12) {
                 SearchField(text: $query, prompt: catalog.formulas.isEmpty ? "Search Homebrew packages" : "Search \(catalog.formulas.count) formulae",
                             focused: $searchFocused)
-                if let at = catalog.checkedAt, !catalog.loading { CheckedAgo(date: at) }
+                ScanFreshness(scanning: catalog.loading, startedAt: catalog.startedAt,
+                              checkedAt: catalog.checkedAt, error: catalog.error,
+                              showUnchecked: catalog.formulas.isEmpty)
                 CircleIconButton(symbol: "arrow.clockwise", help: "Reload Homebrew packages") {
                     Task { await catalog.refreshIfStale(force: true) }
                 }
@@ -209,6 +207,12 @@ struct HomebrewPackagesView: View {
 
             if HomebrewFormulaCatalog.executableURL() != nil {
                 autoremoveCard
+            }
+
+            if let error = catalog.error, !catalog.formulas.isEmpty {
+                ScanIssueNotice(message: error, hasPreviousResult: catalog.checkedAt != nil) {
+                    Task { await catalog.refreshIfStale(force: true) }
+                }
             }
 
             if catalog.formulas.isEmpty {
@@ -277,7 +281,10 @@ struct HomebrewPackagesView: View {
         guard let brew = HomebrewFormulaCatalog.executableURL() else { return }
         model.runExternal(dryRun ? "Preview unused Homebrew dependencies" : "Removing unused Homebrew dependencies",
                           executable: brew, args: HomebrewFormulaCommand.autoremoveArguments(dryRun: dryRun)) {
-            if !dryRun { Task { await catalog.refreshIfStale(force: true) } }
+            if !dryRun {
+                model.storageDidChange()
+                Task { await catalog.refreshIfStale(force: true) }
+            }
         }
     }
 
@@ -356,6 +363,7 @@ struct HomebrewPackagesView: View {
             guard !args.isEmpty else { return }
             model.runExternal("Uninstalling Homebrew packages", executable: brew, args: args) {
                 selected.removeAll()
+                model.storageDidChange()
                 Task { await catalog.refreshIfStale(force: true) }
             }
         }

@@ -39,7 +39,7 @@ enum Tour {
     static func start(_ model: AppModel, into folder: String, waited: Double = 0) {
         guard let window = NSApp.widmutWindow, let screen = NSScreen.screens.first else { return }
         // Start once the live status and the leftovers are on hand, so no page shows a placeholder.
-        let ready = model.status.status != nil && model.leftovers.leftovers != nil
+        let ready = model.status.status != nil && (model.leftovers.leftovers != nil || model.leftovers.error != nil)
         if !ready, waited < 60 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
                 MainActor.assumeIsolated { start(model, into: folder, waited: waited + 0.25) }
