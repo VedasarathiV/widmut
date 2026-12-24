@@ -91,7 +91,13 @@ enum LeftoverScanner {
     /// Whether removing `path` would touch a protected entry: the entry itself, a folder above it,
     /// or anything inside it (`~/x/com.foo/keep.db` protects `~/x/com.foo`). As in Mole, `*` also
     /// crosses folders.
-    nonisolated static func isProtected(_ path: String, by patterns: [String]) -> Bool? {
+    nonisolated static func isProtected(_ path: String, by patterns: [String]) -> Bool {
+        protectionStatus(path, by: patterns) ?? false
+    }
+
+    /// `nil` means a relevant wildcard could not be fully checked. The scan uses this
+    /// tri-state version to stop instead of treating an unreadable protected path as safe.
+    nonisolated static func protectionStatus(_ path: String, by patterns: [String]) -> Bool? {
         guard !patterns.isEmpty else { return false }
         func matches(_ s: String) -> Bool { patterns.contains { fnmatch($0, s, 0) == 0 } }
         var up = path
@@ -199,7 +205,7 @@ enum LeftoverScanner {
                 if kind == .data || kind == .settings, !inTrash { continue }
                 let path = dir.appendingPathComponent(name).path
                 // A link may lead to live data elsewhere; an unreadable date proves nothing.
-                guard let isProtected = isProtected(path, by: protected) else {
+                guard let isProtected = protectionStatus(path, by: protected) else {
                     return .unavailable("Widmut couldn’t check your protected-path rules inside ~/\(place)/\(name). It left the previous result unchanged.")
                 }
                 guard !isProtected else { continue }
