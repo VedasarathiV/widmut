@@ -20,6 +20,12 @@ final class StatusMonitor: ObservableObject {
     /// True only after the current stream has produced data. A cached reading is never labelled live.
     var isLive: Bool { task != nil && failed == nil && (checkedAt.map { $0 >= startedAt } ?? false) }
 
+    /// The bundled status collector needs one follow-up sample before its process list is populated.
+    var isCollectingProcessReadings: Bool {
+        guard isLive, status?.top_processes?.isEmpty != false else { return false }
+        return Date().timeIntervalSince(startedAt) < 8
+    }
+
     func start() {
         guard task == nil else { return }
         startedAt = Date()
@@ -89,8 +95,11 @@ final class StatusMonitor: ObservableObject {
             cpuHighSince = nil
             cpuHighFor = 0
         }
-        let rx = (s.network ?? []).compactMap(\.rx_rate_mbs).reduce(0, +)
-        rxHistory = Array((rxHistory + [rx]).suffix(Self.historyLength))
+        let rates = (s.network ?? []).compactMap(\.rx_rate_mbs)
+        if !rates.isEmpty {
+            let rx = rates.reduce(0, +)
+            rxHistory = Array((rxHistory + [rx]).suffix(Self.historyLength))
+        }
     }
 }
 
@@ -116,7 +125,7 @@ enum MemoryPressure: Int32 {
     var color: Color {
         switch self {
         case .normal: Theme.accent
-        case .warning: .orange
+        case .warning: Theme.warning
         case .critical: Theme.danger
         }
     }
@@ -135,7 +144,7 @@ struct OverviewPage: View {
             HStack(alignment: .top, spacing: 14) {
                 diskCard(s)
                     .frame(maxWidth: .infinity)
-                healthCard(s)
+                conditionCard(s)
                     .frame(width: 270)
             }
 
@@ -146,7 +155,7 @@ struct OverviewPage: View {
                             HStack(spacing: 12) {
                                 Image(systemName: alert.symbol)
                                     .font(.system(size: 16, weight: .semibold))
-                                    .foregroundStyle(alert.isWarning ? Theme.accent : Glow.sage.color)
+                                    .foregroundStyle(alert.isWarning ? Theme.warning : Theme.success)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(alert.title).font(.system(size: 13.5, weight: .semibold))
                                     Text(alert.detail).font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
@@ -192,7 +201,7 @@ struct OverviewPage: View {
             if let failed = monitor.failed {
                 EmptyState(symbol: "waveform.path.ecg", text: "Live status stopped", detail: failed,
                            actionTitle: "Restart") { monitor.start() }
-                    .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(.black.opacity(0.7)))
+                    .background(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous).fill(Theme.background.opacity(0.97)))
             }
         }
         .onAppear { monitor.acquire("overview") }
@@ -204,17 +213,19 @@ struct OverviewPage: View {
         let total = max(metrics.totalBytes, 1)
         let free = metrics.physicalFreeBytes
         let used = min(max(Double(metrics.usedBytes) / Double(total), 0), 1)
-        let freePercent = Int((100 * Double(free) / Double(total)).rounded())
-        let low = freePercent <= 10
-        let tight = freePercent <= 20
-        let stateColor = low ? Theme.danger : tight ? Color.orange : Glow.blue.color
-        let stateTitle = low ? "Almost full" : tight ? "Getting tight" : "Room to work"
-        let stateDetail = metrics.purgeableBytes > 10_000_000
-            ? "\(freePercent)% physical free • +\(metrics.purgeableBytes.bytesText) macOS purgeable"
-            : "\(freePercent)% physical free of \(metrics.totalBytes.bytesText)"
+        let freePercent = metrics.isAvailable ? Int((100 * Double(free) / Double(total)).rounded()) : nil
+        let low = freePercent.map { $0 <= 10 } ?? false
+        let tight = freePercent.map { $0 <= 20 } ?? false
+        let stateColor = low ? Theme.danger : tight ? Theme.warning : Glow.blue.color
+        let stateTitle = !metrics.isAvailable ? "Unavailable" : low ? "Almost full" : tight ? "Getting tight" : "Room to work"
+        let stateDetail = !metrics.isAvailable
+            ? "macOS did not return complete disk-capacity readings."
+            : metrics.purgeableBytes > 10_000_000
+            ? "\(freePercent ?? 0)% physical free • +\(metrics.purgeableBytes.bytesText) macOS purgeable"
+            : "\(freePercent ?? 0)% physical free of \(metrics.totalBytes.bytesText)"
 
         return Button {
-            withAnimation(Motion.page) { model.page = .cleanup }
+            withAnimation(Motion.page) { model.page = .recovery }
         } label: {
             GlowCard(glow: low ? .ember : .blue, style: .rim, minHeight: 218) {
                 VStack(alignment: .leading) {
@@ -228,19 +239,25 @@ struct OverviewPage: View {
                         }
                     }
                     Spacer()
-                    MetricValue(value: free.metric.value, unit: free.metric.unit + " free", dot: 7, live: true)
+                    if metrics.isAvailable {
+                        MetricValue(value: free.metric.value, unit: free.metric.unit + " free", dot: 7, live: true)
+                    } else {
+                        MetricValue(value: "—", unit: "Unavailable", dot: 7, live: true)
+                    }
                     Text(stateDetail).caption().lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    DotMeter(value: used, count: 48, color: stateColor)
-                    HStack {
-                        Text("\(metrics.usedBytes.bytesText) used").caption()
-                        Spacer()
-                        Text("\(metrics.totalBytes.bytesText) total").caption()
+                    if metrics.isAvailable {
+                        DotMeter(value: used, count: 48, color: stateColor)
+                        HStack {
+                            Text("\(metrics.usedBytes.bytesText) used").caption()
+                            Spacer()
+                            Text("\(metrics.totalBytes.bytesText) total").caption()
+                        }
                     }
                     HStack {
                         Spacer()
-                        Label("Review storage", systemImage: "arrow.up.right")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white.opacity(0.9))
+                        Label("Make a space plan", systemImage: "arrow.up.right")
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
                     }
                 }
             }
@@ -280,22 +297,67 @@ struct OverviewPage: View {
         withAnimation(Motion.page) { model.page = page }
     }
 
-    private func healthCard(_ s: SystemStatus?) -> some View {
-        let score = s?.health_score ?? 0
-        return GlowCard(glow: .sage, style: .core, minHeight: 218) {
-            VStack(alignment: .leading) {
-                Text("Health score").cardTitle()
-                ZStack(alignment: .bottom) {
-                    ArcTicks(value: Double(score) / 100, color: score >= 70 ? Theme.accent : score >= 45 ? .orange : Theme.danger)
-                    VStack(spacing: 4) {
-                        Text("\(score)")
-                            .font(.system(size: 38, weight: .bold, design: .rounded))
-                            .foregroundStyle(Theme.primaryText)
-                        Text(s?.health_score_msg ?? "").caption().lineLimit(1)
+    private func conditionCard(_ s: SystemStatus?) -> some View {
+        let findings = MacDiagnostics.findings(status: s, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor)
+        let available: [String] = [
+            s?.rootDisk == nil ? nil : "storage",
+            s?.cpu == nil ? nil : "CPU",
+            monitor.pressure == nil ? nil : "memory pressure"
+        ].compactMap { $0 }
+        let missing: [String] = [
+            s?.rootDisk == nil ? "storage" : nil,
+            s?.cpu == nil ? "CPU" : nil,
+            monitor.pressure == nil ? "memory pressure" : nil
+        ].compactMap { $0 }
+
+        return GlowCard(glow: .graphite, style: .plain, minHeight: 218) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("System condition").cardTitle()
+                    Spacer()
+                    if s == nil {
+                        Tag(text: "Waiting", color: Theme.tertiaryText)
+                    } else if findings.contains(where: { $0.severity == .urgent }) {
+                        Tag(text: "Needs attention", color: Theme.danger)
+                    } else if !findings.isEmpty {
+                        Tag(text: "Review", color: Theme.warning)
+                    } else if available.isEmpty {
+                        Tag(text: "Unavailable", color: Theme.tertiaryText)
+                    } else {
+                        Tag(text: "No active warnings", color: Theme.success)
                     }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Health score \(score) of 100, \(s?.health_score_msg ?? "")")
                 }
+
+                if s == nil {
+                    Text("Waiting for the first live reading from macOS.")
+                        .caption().fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                } else if let finding = findings.first {
+                    Label(finding.title, systemImage: finding.icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(finding.tint)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(finding.detail).caption().lineLimit(5).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                } else if available.isEmpty {
+                    Text("Widmut has not received enough system readings to assess this Mac yet.")
+                        .caption().fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                } else {
+                    Text("No active warnings in the readings available now.")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Theme.primaryText)
+                    Text("Monitoring \(available.joined(separator: ", ")).")
+                        .caption().fixedSize(horizontal: false, vertical: true)
+                    if !missing.isEmpty {
+                        Text("Not reported: \(missing.joined(separator: ", ")).")
+                            .font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)
+                    }
+                    Spacer(minLength: 0)
+                }
+                Label(monitor.isLive ? "Live monitoring" : "Last available reading", systemImage: monitor.isLive ? "waveform" : "clock")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(monitor.isLive ? Theme.success : Theme.tertiaryText)
             }
         }
     }
@@ -304,10 +366,21 @@ struct OverviewPage: View {
         GlowCard(glow: .violet, style: .core, padding: 16, minHeight: 158) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack { Text("CPU").cardTitle(); Spacer(); Text(s?.hardware?.cpu_model ?? "").caption().lineLimit(1) }
-                MetricValue(value: String(format: "%.0f", s?.cpu?.usage ?? 0), unit: "%", dot: 4.5, live: true)
-                BarSpark(values: s?.cpu?.per_core ?? [], color: .white, maxValue: 100)
-                    .frame(height: 28)
-                Text("Load \(String(format: "%.2f", s?.cpu?.load1 ?? 0)) · \(s?.procs ?? 0) procs").caption()
+                if let cpu = s?.cpu {
+                    MetricValue(value: String(format: "%.0f", cpu.usage), unit: "%", dot: 4.5, live: true)
+                    if let cores = cpu.per_core, !cores.isEmpty {
+                        BarSpark(values: cores, color: Theme.accent, maxValue: 100)
+                            .frame(height: 28)
+                    }
+                    let details = [
+                        cpu.load1.map { String(format: "Load %.2f", $0) },
+                        s?.procs.map { "\($0) processes" }
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    Text(details.isEmpty ? "Additional CPU readings unavailable" : details).caption()
+                } else {
+                    Text("—").font(.system(size: 24, weight: .medium)).foregroundStyle(Theme.tertiaryText)
+                    Text("CPU readings unavailable").caption()
+                }
             }
         }
     }
@@ -321,9 +394,14 @@ struct OverviewPage: View {
                     Spacer()
                     if let p = monitor.pressure, p != .normal { Tag(text: "Pressure \(p.label.lowercased())", color: p.color) }
                 }
-                MetricValue(value: String(format: "%.0f", m?.used_percent ?? 0), unit: "%", dot: 4.5, live: true)
-                DotMeter(value: (m?.used_percent ?? 0) / 100, count: 22)
-                Text("\(m?.used.bytesText ?? "–") of \(m?.total.bytesText ?? "–")").caption()
+                if let m {
+                    MetricValue(value: String(format: "%.0f", m.used_percent), unit: "%", dot: 4.5, live: true)
+                    DotMeter(value: min(1, max(0, m.used_percent / 100)), count: 22)
+                    Text("\(m.used.bytesText) of \(m.total.bytesText)").caption()
+                } else {
+                    Text("—").font(.system(size: 24, weight: .medium)).foregroundStyle(Theme.tertiaryText)
+                    Text("Memory readings unavailable").caption()
+                }
             }
         }
     }
@@ -334,7 +412,7 @@ struct OverviewPage: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack { Text("Battery").cardTitle(); Spacer(); if let st = b?.status { Tag(text: st) } }
                 if let b {
-                    MetricValue(value: String(format: "%.0f", b.percent ?? 0), unit: "%", dot: 4.5, live: true)
+                    MetricValue(value: b.percent.map { String(format: "%.0f", $0) } ?? "—", unit: b.percent == nil ? "Unavailable" : "%", dot: 4.5, live: true)
                     Text([b.health, b.cycle_count.map { "\($0) cycles" }].compactMap { $0 }.joined(separator: " · ")).caption()
                         .lineLimit(1)
                 } else {
@@ -348,16 +426,24 @@ struct OverviewPage: View {
 
     private var networkCard: some View {
         let s = monitor.status
-        let rx = (s?.network ?? []).compactMap(\.rx_rate_mbs).reduce(0, +)
-        let tx = (s?.network ?? []).compactMap(\.tx_rate_mbs).reduce(0, +)
+        let rxRates = (s?.network ?? []).compactMap(\.rx_rate_mbs)
+        let txRates = (s?.network ?? []).compactMap(\.tx_rate_mbs)
+        let rx = rxRates.isEmpty ? nil : rxRates.reduce(0, +)
+        let tx = txRates.isEmpty ? nil : txRates.reduce(0, +)
         return GlowCard(glow: .graphite, style: .core, padding: 16, minHeight: 158) {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Network").cardTitle()
-                MetricValue(value: String(format: "%.1f", rx), unit: "MB/s in", dot: 4.5, live: true)
-                // A floor of 1 MB/s keeps an idle line flat instead of blowing tiny noise up to full height.
-                BarSpark(values: monitor.rxHistory, color: Theme.accent, maxValue: max(monitor.rxHistory.max() ?? 0, 1))
-                    .frame(height: 28)
-                Text(String(format: "%.2f MB/s out", tx)).caption()
+                if let rx {
+                    MetricValue(value: String(format: "%.1f", rx), unit: "MB/s in", dot: 4.5, live: true)
+                    if !monitor.rxHistory.isEmpty {
+                        BarSpark(values: monitor.rxHistory, color: Theme.accent, maxValue: max(monitor.rxHistory.max() ?? 0, 1))
+                            .frame(height: 28)
+                    }
+                    Text(tx.map { String(format: "%.2f MB/s out", $0) } ?? "Outbound rate unavailable").caption()
+                } else {
+                    Text("—").font(.system(size: 24, weight: .medium)).foregroundStyle(Theme.tertiaryText)
+                    Text("Network readings unavailable").caption()
+                }
             }
         }
     }
@@ -370,15 +456,25 @@ struct OverviewPage: View {
                     Spacer()
                     Text(s?.uptime.map { "Up \($0)" } ?? "").caption()
                 }
-                ForEach(s?.top_processes ?? []) { p in
-                    HStack {
-                        Text(p.name).font(.system(size: 13)).lineLimit(1)
-                        Spacer()
-                        DotMeter(value: min(p.cpu / 100, 1), count: 16, color: p.cpu > 80 ? Glow.ember.color : .white)
-                        Text(String(format: "%.0f%%", p.cpu)).font(.system(size: 12)).monospacedDigit()
-                            .foregroundStyle(Theme.secondaryText).frame(width: 46, alignment: .trailing)
+                if monitor.isCollectingProcessReadings {
+                    Text("Collecting process readings…").caption().shimmer()
+                } else if let processes = s?.top_processes {
+                    if processes.isEmpty {
+                        Text("No process readings were returned.").caption()
+                    } else {
+                        ForEach(processes) { p in
+                            HStack {
+                                Text(p.name).font(.system(size: 13)).lineLimit(1)
+                                Spacer()
+                                DotMeter(value: min(p.cpu / 100, 1), count: 16, color: p.cpu > 80 ? Theme.warning : Theme.accent)
+                                Text(String(format: "%.0f%%", p.cpu)).font(.system(size: 12)).monospacedDigit()
+                                    .foregroundStyle(Theme.secondaryText).frame(width: 46, alignment: .trailing)
+                            }
+                            .accessibilityElement(children: .combine)
+                        }
                     }
-                    .accessibilityElement(children: .combine)
+                } else {
+                    Text("Process readings unavailable.").caption()
                 }
             }
         }
@@ -401,7 +497,7 @@ struct QuickAction: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(title).caption()
                         HStack(spacing: 8) {
-                            Text(value).font(.system(size: 20, weight: .semibold)).foregroundStyle(.white)
+                            Text(value).font(.system(size: 20, weight: .semibold)).foregroundStyle(Theme.primaryText)
                                 .monospacedDigit().contentTransition(.numericText())
                             if busy { PulseDot() }
                         }
@@ -409,8 +505,8 @@ struct QuickAction: View {
                     }
                     Spacer()
                     Image(systemName: "arrow.up.right")
-                        .font(.system(size: 13, weight: .bold)).foregroundStyle(.black)
-                        .frame(width: 32, height: 32).background(Circle().fill(.white))
+                        .font(.system(size: 13, weight: .bold)).foregroundStyle(Theme.onAccent)
+                        .frame(width: 32, height: 32).background(Circle().fill(Theme.accent))
                 }
                 .frame(maxHeight: .infinity)
             }

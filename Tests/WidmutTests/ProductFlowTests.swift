@@ -337,6 +337,18 @@ struct ProductFlowTests {
         #expect(findings.first(where: { $0.id == "cpu-sustained" })?.detail.contains("Renderer") == true)
     }
 
+    @Test func checkupUsesTheSamePhysicalFreeSpaceAsTheOverviewCard() throws {
+        let json = #"{"disks":[{"mount":"/","used":220,"total":245,"purgeable":2}]}"#
+        let status = try JSONDecoder().decode(SystemStatus.self, from: Data(json.utf8))
+        let metrics = AccurateDiskMetrics(isAvailable: true, totalBytes: 245, physicalFreeBytes: 23,
+                                          availableInclPurgeableBytes: 25, purgeableBytes: 2, usedBytes: 220)
+        let finding = MacDiagnostics.findings(status: status, pressure: .normal, cpuHighFor: 0,
+                                              diskMetrics: metrics).first
+
+        #expect(finding?.detail.contains("Physical free space is 23 bytes") == true)
+        #expect(finding?.detail.contains("2 bytes may be reclaimed by macOS") == true)
+    }
+
     @Test func checkupDoesNotRaiseWarningsForNormalSnapshot() throws {
         let json = #"{"disks":[{"mount":"/","used":100,"total":1000}],"cpu":{"usage":22},"thermal":{"cpu_temp":56}}"#
         let status = try JSONDecoder().decode(SystemStatus.self, from: Data(json.utf8))

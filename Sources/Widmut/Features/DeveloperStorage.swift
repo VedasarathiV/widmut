@@ -790,7 +790,7 @@ struct ContainerStorageCard: View {
     }
     private var dockerStatusColor: Color {
         if store.dockerLoading { return Glow.blue.color }
-        if store.stoppedActiveColimaProfile != nil { return Glow.ember.color }
+        if store.stoppedActiveColimaProfile != nil { return Theme.warning }
         if store.dockerError != nil { return Theme.danger }
         return Theme.accent
     }
@@ -802,7 +802,7 @@ struct ContainerStorageCard: View {
         GlowCard(glow: .lime, style: .plain, padding: 18) {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 8) {
-                    Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(Glow.lime.color)
+                    Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(Theme.success)
                     Text("Docker & VM storage").cardTitle()
                     Spacer()
                     Tag(text: dockerStatusTitle, color: dockerStatusColor)
@@ -870,7 +870,7 @@ struct ContainerStorageCard: View {
                     if let checked = store.dockerCheckedAt { CheckedAgo(date: checked) }
                     Spacer()
                     Button("Refresh") { store.scanDocker() }.buttonStyle(.plain)
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Theme.primaryText)
                         .disabled(store.dockerLoading)
                 }
             }

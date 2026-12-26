@@ -16,7 +16,7 @@ struct CommandPaletteSheet: View {
     @FocusState private var focused: Bool
 
     private var items: [CommandPaletteItem] {
-        var list: [CommandPaletteItem] = Page.allCases.map { page in
+        var list: [CommandPaletteItem] = Page.navigation.map { page in
             CommandPaletteItem(
                 id: "page:\(page.rawValue)",
                 title: page.title,
@@ -53,7 +53,7 @@ struct CommandPaletteSheet: View {
             CommandPaletteItem(
                 id: "act:ports",
                 title: "Refresh Listening Ports",
-                subtitle: "Inspect active localhost servers (3000, 5173, 8080…)",
+                subtitle: "Inspect TCP listeners, including local development servers.",
                 symbol: "terminal",
                 badge: "Dev",
                 action: {
@@ -131,7 +131,7 @@ struct CommandPaletteSheet: View {
         }
         .frame(width: 540)
         .background(Theme.surface)
-        .preferredColorScheme(.dark)
+
         .onAppear { focused = true }
     }
 }

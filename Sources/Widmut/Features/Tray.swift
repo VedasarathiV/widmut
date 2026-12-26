@@ -16,8 +16,15 @@ struct TrayView: View {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 20, height: 20).accessibilityHidden(true)
                 Text("Widmut").font(.system(size: 14, weight: .semibold))
                 Spacer()
-                if let score = s?.health_score {
-                    Tag(text: "Health \(score)", color: score >= 70 ? Theme.accent : score >= 45 ? .orange : Theme.danger)
+                if let status = s {
+                    let findings = MacDiagnostics.findings(status: status, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor)
+                    let hasReadings = status.rootDisk != nil || status.cpu != nil || status.memory != nil || monitor.pressure != nil
+                    Tag(
+                        text: !hasReadings ? "Status incomplete" : findings.isEmpty ? "No active warnings" : "\(findings.count) to review",
+                        color: !hasReadings ? Theme.tertiaryText : findings.isEmpty ? Theme.success : findings.contains(where: { $0.severity == .urgent }) ? Theme.danger : Theme.warning
+                    )
+                } else {
+                    Tag(text: "Reading status", color: Theme.tertiaryText)
                 }
             }
             .padding(.horizontal, 4)
@@ -26,15 +33,18 @@ struct TrayView: View {
                 .buttonStyle(.plain).hoverLift().accessibilityHint("Opens Storage")
 
             HStack(spacing: 10) {
-                vital("CPU", s.map { String(format: "%.0f", $0.cpu?.usage ?? 0) }, unit: "%", fill: (s?.cpu?.usage ?? 0) / 100, glow: .violet)
-                vital("Memory", s.map { String(format: "%.0f", $0.memory?.used_percent ?? 0) }, unit: "%",
-                      fill: (s?.memory?.used_percent ?? 0) / 100, glow: .magenta, pressure: monitor.pressure)
+                vital("CPU", s?.cpu.map { String(format: "%.0f", $0.usage) }, unit: "%",
+                      fill: s?.cpu.map { $0.usage / 100 }, glow: .graphite)
+                vital("Memory", s?.memory.map { String(format: "%.0f", $0.used_percent) }, unit: "%",
+                      fill: s?.memory.map { $0.used_percent / 100 }, glow: .graphite, pressure: monitor.pressure)
                 if let b = s?.batteries?.first {
-                    vital("Battery", String(format: "%.0f", b.percent ?? 0), unit: "%", fill: (b.percent ?? 0) / 100, glow: .ember)
+                    vital("Battery", b.percent.map { String(format: "%.0f", $0) }, unit: "%",
+                          fill: b.percent.map { $0 / 100 }, glow: .graphite)
                 } else {
-                    // A desktop Mac has no battery: the network takes its place.
-                    let rx = (s?.network ?? []).compactMap(\.rx_rate_mbs).reduce(0, +)
-                    vital("Network", s.map { _ in String(format: "%.1f", rx) }, unit: "MB/s", fill: min(rx / 10, 1), glow: .ember)
+                    let rates = (s?.network ?? []).compactMap(\.rx_rate_mbs)
+                    let rx = rates.isEmpty ? nil : rates.reduce(0, +)
+                    vital("Network", rx.map { String(format: "%.1f", $0) }, unit: "MB/s",
+                          fill: rx.map { min($0 / 10, 1) }, glow: .graphite)
                 }
             }
 
@@ -74,19 +84,19 @@ struct TrayView: View {
                 } label: {
                     Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold))
                         .frame(width: 38, height: 38)
-                        .background(Circle().fill(.white.opacity(0.08)))
-                        .overlay(Circle().strokeBorder(.white.opacity(0.12)))
+                        .background(Circle().fill(Theme.primaryText.opacity(0.08)))
+                        .overlay(Circle().strokeBorder(Theme.primaryText.opacity(0.12)))
                         .contentShape(Circle())
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.primaryText)
                 .accessibilityLabel("More")
             }
         }
         .padding(14)
         .frame(width: 330)
         .background(Theme.background)
-        .preferredColorScheme(.dark)
+
         .onAppear { monitor.acquire("tray") }
         .onDisappear { monitor.release("tray") }
     }
@@ -105,7 +115,7 @@ struct TrayView: View {
 
     private func diskCard(_ s: SystemStatus?) -> some View {
         let disk = s?.rootDisk
-        let free = (disk?.total ?? 0) - (disk?.used ?? 0)
+        let free = disk.map { max(0, $0.total - $0.used) }
         return GlowCard(glow: .blue, style: .rim, padding: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -113,10 +123,14 @@ struct TrayView: View {
                     Spacer()
                     Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.secondaryText)
                 }
-                MetricValue(value: disk == nil ? "-" : free.metric.value, unit: (disk == nil ? "GB" : free.metric.unit) + " free",
+                MetricValue(value: free?.metric.value ?? "—", unit: free.map { $0.metric.unit + " free" } ?? "Unavailable",
                             dot: 4.5, live: true)
-                DotMeter(value: disk.map { Double($0.used) / Double(max($0.total, 1)) } ?? 0, count: 34)
-                Text(disk.map { "\($0.used.bytesText) used of \($0.total.bytesText)" } ?? "Reading the disk…").caption()
+                if let disk {
+                    DotMeter(value: min(1, max(0, Double(disk.used) / Double(max(disk.total, 1)))), count: 34)
+                    Text("\(disk.used.bytesText) used of \(disk.total.bytesText)").caption()
+                } else {
+                    Text(s == nil ? "Reading the disk…" : "Storage readings unavailable").caption()
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -125,7 +139,7 @@ struct TrayView: View {
     }
 
     /// `pressure` colours the memory meter: a full RAM is normal on a Mac, pressure is not.
-    private func vital(_ title: String, _ value: String?, unit: String, fill: Double, glow: Glow,
+    private func vital(_ title: String, _ value: String?, unit: String, fill: Double?, glow: Glow,
                        pressure: MemoryPressure? = nil) -> some View {
         Button { open(.overview) } label: {
             GlowCard(glow: glow, style: .core, padding: 12) {
@@ -138,8 +152,10 @@ struct TrayView: View {
                             Text(pressure.label).font(.system(size: 10, weight: .semibold)).foregroundStyle(pressure.color)
                         }
                     }
-                    MetricValue(value: value ?? "-", unit: unit, dot: 3, live: true)
-                    DotMeter(value: fill, count: 9, color: pressure == nil || pressure == .normal ? .white : pressure!.color)
+                    MetricValue(value: value ?? "—", unit: value == nil ? "Unavailable" : unit, dot: 3, live: true)
+                    if let fill {
+                        DotMeter(value: min(1, max(0, fill)), count: 9, color: pressure == nil || pressure == .normal ? Theme.primaryText : pressure!.color)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -209,7 +225,7 @@ private struct TrayRow: View {
         }
         .padding(.horizontal, 10)
         .frame(height: 34)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(.white.opacity(hover ? 0.07 : 0)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primaryText.opacity(hover ? 0.07 : 0)))
         .animation(Motion.quick, value: hover)
     }
 

@@ -356,12 +356,12 @@ struct AnalyzePage: View {
                     .overlay {
                         if map.loading, !map.remeasuring {
                             VStack(spacing: 10) {
-                                ProgressView().tint(.white)
+                                ProgressView().tint(Theme.accent)
                                 Text("Widmut is measuring \(currentName)…").font(.system(size: 13, weight: .medium))
                                 HStack(spacing: 4) { Text("Large folders take a minute ·"); Elapsed(since: map.startedAt) }.caption()
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.black.opacity(0.55)))
+                            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.surface.opacity(0.96)))
                             .transition(.opacity)
                         } else if let error = map.error, map.result == nil {
                             EmptyState(symbol: "exclamationmark.triangle", text: "Widmut could not map \(currentName)", detail: error,
@@ -421,8 +421,8 @@ struct AnalyzePage: View {
                                 HStack {
                                     Text(entry.name).cardTitle()
                                     Spacer()
-                                    Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .bold)).foregroundStyle(.black)
-                                        .frame(width: 26, height: 26).background(Circle().fill(.white))
+                                    Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.onAccent)
+                                        .frame(width: 26, height: 26).background(Circle().fill(Theme.accent))
                                 }
                                 MetricValue(value: entry.size.metric.value, unit: entry.size.metric.unit, dot: 5)
                                 Text(Self.placeLabel(entry.path)).caption().lineLimit(1)
@@ -542,7 +542,7 @@ struct AnalyzePage: View {
         }
         .padding(.vertical, 6)
         .padding(.horizontal, 10)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(hovered == entry.id ? 0.05 : 0.025)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.primaryText.opacity(hovered == entry.id ? 0.05 : 0.025)))
         .contentShape(Rectangle())
         .onHover { isHovered in
             hovered = isHovered ? entry.id : (hovered == entry.id ? nil : hovered)
@@ -569,24 +569,35 @@ struct AnalyzePage: View {
     private var breadcrumb: some View {
         HStack(spacing: 6) {
             Button("This Mac") { map.jump(to: nil) }.buttonStyle(.plain)
-                .foregroundStyle(map.trail.isEmpty ? .white : Theme.secondaryText)
+                .foregroundStyle(map.trail.isEmpty ? Theme.primaryText : Theme.secondaryText)
             ForEach(Array(map.trail.enumerated()), id: \.offset) { i, path in
                 Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(Theme.tertiaryText)
                 Button((path as NSString).lastPathComponent.isEmpty ? path : (path as NSString).lastPathComponent) {
                     map.back(to: i)
                 }
                 .buttonStyle(.plain)
-                .foregroundStyle(i == map.trail.count - 1 ? .white : Theme.secondaryText)
+                .foregroundStyle(i == map.trail.count - 1 ? Theme.primaryText : Theme.secondaryText)
             }
             Spacer()
             ScanFreshness(scanning: map.loading, startedAt: map.startedAt,
                           checkedAt: map.measuredAt, error: map.error, showUnchecked: true)
             if map.measuredAt != nil, !map.loading {
                 Button("Rescan") { map.reload() }.buttonStyle(.plain)
-                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(.white)
+                    .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.primaryText)
                     .keyboardShortcut("r", modifiers: .command)
                     .help("Measure this folder again (⌘R)")
                 Text("·").foregroundStyle(Theme.tertiaryText)
+            }
+            if isOverview {
+                Button {
+                    withAnimation(Motion.page) { model.page = .recovery }
+                } label: {
+                    Label("Space plan", systemImage: "externaldrive.badge.plus")
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+                .help("Review safe ways to make room")
             }
             if isOverview {
                 if let used = Self.usedOnDisk { Text("\(used.bytesText) used on this Mac").font(.system(size: 13, weight: .semibold)) }
@@ -608,11 +619,11 @@ struct AnalyzePage: View {
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
                     .fill(RadialGradient(colors: [glow.color.opacity(hovered == t.id ? 0.95 : 0.7), glow.color.opacity(0.18)],
                                          center: .bottomTrailing, startRadius: 0, endRadius: max(rect.width, rect.height)))
-                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(hovered == t.id ? 0.4 : 0.14))
+                RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.primaryText.opacity(hovered == t.id ? 0.4 : 0.14))
                 if big {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(t.name).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                        Text(t.size.bytesText).font(.system(size: 11)).foregroundStyle(.white.opacity(0.75))
+                        Text(t.size.bytesText).font(.system(size: 11)).foregroundStyle(Theme.primaryText.opacity(0.75))
                     }
                     .padding(10)
                 } else if medium {
@@ -742,7 +753,7 @@ struct AnalyzePage: View {
         }
         .padding(.vertical, 4)
         .padding(.horizontal, 8)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isSelected ? Theme.accent.opacity(0.08) : Color.white.opacity(hovered == entry.id ? 0.04 : 0)))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(isSelected ? Theme.accent.opacity(0.08) : Theme.primaryText.opacity(hovered == entry.id ? 0.04 : 0)))
         .contentShape(Rectangle())
         .onHover { isHovered in
             hovered = isHovered ? entry.id : (hovered == entry.id ? nil : hovered)

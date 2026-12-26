@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import Testing
 @testable import Widmut
 
@@ -9,6 +10,7 @@ struct NewModulesTests {
         #expect(Set(grouped) == Set(Page.allCases))
         #expect(grouped.count == Page.allCases.count)
         #expect(Page.allCases.allSatisfy { PageSection.section(for: $0).pages.contains($0) })
+        #expect(Page.navigation == Page.allCases.filter { $0 != .recovery })
     }
 
     @Test @MainActor func cleanupSelectionIsExplicitAndCategoryScoped() {
@@ -52,6 +54,40 @@ struct NewModulesTests {
 
     @Test func featureAccentsShareOneBrandColor() {
         #expect(Glow.allCases.allSatisfy { $0.color == Theme.accent })
+    }
+
+    @Test func processIdentityFingerprintRevalidatesTheCurrentPID() {
+        let identity = ProcessIdentity.capture(pid: getpid())
+        #expect(identity != nil)
+        #expect(identity?.isCurrent == true)
+        #expect(ProcessIdentity.capture(pid: getpid(), expectedName: "not-this-process") == nil)
+    }
+
+    @Test func processIdentityProtectsAppleSystemBinaryLocations() {
+        #expect(ProcessIdentity.isAppleSystemExecutable(at: "/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"))
+        #expect(ProcessIdentity.isAppleSystemExecutable(at: "/usr/libexec/rapportd"))
+        #expect(ProcessIdentity.isAppleSystemExecutable(at: "/sbin/launchd"))
+        #expect(!ProcessIdentity.isAppleSystemExecutable(at: "/Applications/DeveloperTool.app/Contents/MacOS/DeveloperTool"))
+        #expect(!ProcessIdentity.isAppleSystemExecutable(at: nil))
+    }
+
+    @Test func developerHubRecognizesSystemOwnedListeners() {
+        let controlCenter = ListeningPort(
+            pid: 552, processName: "ControlCenter", port: 5000, address: "*:5000",
+            commandPath: "", processIdentity: nil
+        )
+        let rapportd = ListeningPort(
+            pid: 492, processName: "rapportd", port: 64049, address: "*:64049",
+            commandPath: "", processIdentity: nil
+        )
+        let userService = ListeningPort(
+            pid: 999, processName: "node", port: 3000, address: "127.0.0.1:3000",
+            commandPath: "", processIdentity: nil
+        )
+
+        #expect(controlCenter.isSystemOwned)
+        #expect(rapportd.isSystemOwned)
+        #expect(!userService.isSystemOwned)
     }
 
     @Test func duplicateAPFSProbeReadsInodeAndSize() throws {

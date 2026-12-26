@@ -514,9 +514,9 @@ struct LeftoversView: View {
                             AppIcon(path: app, size: 38)
                         } else {
                             Image(systemName: left.symbol).font(.system(size: 16, weight: .medium))
-                                .foregroundStyle(Glow.ember.color)
+                                .foregroundStyle(Theme.accent)
                                 .frame(width: 38, height: 38)
-                                .background(Circle().fill(Glow.ember.color.opacity(0.14)))
+                                .background(Circle().fill(Theme.accent.opacity(0.14)))
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(left.name).font(.system(size: 13, weight: .medium)).lineLimit(1)

@@ -15,7 +15,7 @@ struct ArcTicks: View {
                     let t = Double(i) / Double(ticks - 1)
                     let angle = Angle.degrees(180 + 180 * t)
                     Capsule()
-                        .fill(t <= value ? color : Color.white.opacity(0.12))
+                        .fill(t <= value ? color : Theme.primaryText.opacity(0.12))
                         .frame(width: 7, height: 24)
                         .rotationEffect(angle + .degrees(90))
                         .position(x: center.x + r * cos(angle.radians), y: center.y + r * sin(angle.radians))
@@ -31,13 +31,13 @@ struct ArcTicks: View {
 struct DotMeter: View {
     let value: Double
     var count = 28
-    var color: Color = .white
+    var color: Color = Theme.primaryText
 
     var body: some View {
         HStack(spacing: 4) {
             ForEach(0..<count, id: \.self) { i in
                 Circle()
-                    .fill(Double(i) / Double(count) < value ? color : Color.white.opacity(0.14))
+                    .fill(Double(i) / Double(count) < value ? color : Theme.primaryText.opacity(0.14))
                     .frame(width: 4, height: 4)
             }
         }
@@ -50,7 +50,7 @@ struct DotMeter: View {
 /// few values there are, so a handful of cores never turns into fat blobs.
 struct BarSpark: View {
     let values: [Double]
-    var color: Color = .white
+    var color: Color = Theme.primaryText
     var maxValue: Double? = nil
     var maxBarWidth: CGFloat = 6
 

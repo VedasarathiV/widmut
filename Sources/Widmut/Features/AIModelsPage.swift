@@ -400,13 +400,13 @@ struct AIModelsPage: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(spacing: 9) {
                     Image(systemName: provider.icon).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(provider == .ollama ? Glow.sage.color : Glow.blue.color)
+                        .foregroundStyle(Theme.accent)
                     Text(provider.title).cardTitle()
                     let statusTitle = checkingFirstTime ? "Checking"
                         : online ? "Connected"
                         : note.contains("API token") ? "Needs token" : "Unavailable"
                     Tag(text: statusTitle,
-                        color: checkingFirstTime ? Glow.blue.color : online ? Theme.accent : note.contains("API token") ? Glow.ember.color : Theme.tertiaryText)
+                        color: checkingFirstTime ? Theme.accent : online ? Theme.success : note.contains("API token") ? Theme.warning : Theme.tertiaryText)
                     Spacer()
                     if provider == .lmStudio {
                         Button("Choose model folder") { chooseLMStudioFolder() }
@@ -442,7 +442,7 @@ struct AIModelsPage: View {
                         Button("Open \(provider.title)") { openProvider(provider) }.buttonStyle(.pillSecondary)
                     }
                     .padding(12)
-                    .background(RoundedRectangle(cornerRadius: 14).fill(.white.opacity(0.035)))
+                    .background(RoundedRectangle(cornerRadius: 14).fill(Theme.primaryText.opacity(0.035)))
                 }
             }
         }
@@ -459,7 +459,7 @@ struct AIModelsPage: View {
                     .font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)
             }
             if model.isLoaded { Tag(text: "In memory", color: Glow.blue.color) }
-            else if !model.loadedStateKnown { Tag(text: "Memory state unknown", color: .orange) }
+            else if !model.loadedStateKnown { Tag(text: "Memory state unknown", color: Theme.warning) }
             Spacer(minLength: 8)
             Text(model.size?.bytesText ?? "Size unavailable")
                 .font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(Theme.secondaryText)
@@ -561,7 +561,7 @@ private struct AppleModelsCard: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             Image(systemName: "brain.head.profile").font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Glow.ember.color).frame(width: 22).padding(.top, 2)
+                .foregroundStyle(Theme.accent).frame(width: 22).padding(.top, 2)
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Text("Apple Intelligence").cardTitle()
@@ -576,7 +576,7 @@ private struct AppleModelsCard: View {
     }
 
     private var storageTag: some View {
-        Tag(text: storageStatusTitle, color: storage?.bytes == nil ? Theme.tertiaryText : Glow.ember.color)
+        Tag(text: storageStatusTitle, color: storage?.bytes == nil ? Theme.tertiaryText : Theme.accent)
     }
 
     @ViewBuilder private var actionFeedback: some View {

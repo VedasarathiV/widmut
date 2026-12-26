@@ -47,6 +47,11 @@ struct DuplicateGroup: Identifiable, Sendable {
     }
 }
 
+private struct DuplicateScanResult: Sendable {
+    let groups: [DuplicateGroup]
+    let incompletePaths: Int
+}
+
 enum DuplicateSmartSelection {
     case keepOldest
     case keepNewest
@@ -150,6 +155,7 @@ final class DuplicateStore: ObservableObject {
     @Published var statusText = "Choose a folder and scan for exact byte-for-byte duplicates."
     @Published var lastActionMessage: String?
     @Published var error: String?
+    @Published var scanIncompletePaths = 0
 
     var onBusyChange: ((Bool) -> Void)?
     private var scanTask: Task<Void, Never>?
@@ -184,36 +190,53 @@ final class DuplicateStore: ObservableObject {
         }
     }
 
-    func scan() {
+    func scan(preservingActionStatus: Bool = false) {
         scanTask?.cancel()
+        let roots = scanRoots
+        guard !roots.isEmpty else {
+            scanning = false
+            onBusyChange?(false)
+            groups = []
+            selectedToTrash.removeAll()
+            scanIncompletePaths = 0
+            error = "None of the selected folders is available to scan. Choose another folder or check Finder access."
+            statusText = "No scan locations are available."
+            return
+        }
         scanning = true
         onBusyChange?(true)
-        error = nil
-        lastActionMessage = nil
+        if !preservingActionStatus { error = nil }
+        if !preservingActionStatus { lastActionMessage = nil }
+        scanIncompletePaths = 0
         groups = []
         selectedToTrash.removeAll()
-        let roots = scanRoots
+        let displayRoot = ((roots.first?.path ?? rootFolder.path) as NSString).abbreviatingWithTildeInPath
         statusText = scope == .allUserFolders
             ? "Scanning Desktop, Documents, Downloads, Pictures, Movies & Music…"
-            : "Walking \((roots.first?.path ?? rootFolder.path) as NSString).abbreviatingWithTildeInPath…"
+            : "Walking \(displayRoot)…"
         let minBytes = Int64(max(1, minSizeKB)) * 1024
 
         let store = self
         scanTask = Task.detached(priority: .userInitiated) {
-            let found = Self.performScan(roots: roots, minBytes: minBytes) { msg in
+            let result = Self.performScan(roots: roots, minBytes: minBytes) { msg in
                 Task { @MainActor in
                     store.statusText = msg
                 }
             }
+            guard !Task.isCancelled else { return }
             await MainActor.run {
                 store.scanning = false
                 store.onBusyChange?(false)
-                store.groups = found
+                store.groups = result.groups
+                store.scanIncompletePaths = result.incompletePaths
                 store.applySelection(.keepOldest)
-                if found.isEmpty {
+                if result.groups.isEmpty {
                     store.statusText = "No duplicate files ≥ \(store.minSizeKB) KB found."
                 } else {
-                    store.statusText = "Found \(found.count) duplicate groups (\(store.totalReclaimableBytes.bytesText) reclaimable)."
+                    store.statusText = "Found \(result.groups.count) duplicate groups (up to \(store.totalReclaimableBytes.bytesText) estimated reclaimable). Extra copies are selected for your review; nothing was changed."
+                }
+                if result.incompletePaths > 0 {
+                    store.statusText += " Scan incomplete: \(result.incompletePaths) path(s) could not be fully checked."
                 }
             }
         }
@@ -291,8 +314,9 @@ final class DuplicateStore: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.working = false
-                self.lastActionMessage = "Moved \(finalTrashed) duplicate file(s) to Trash (\(finalFreed.bytesText))." + (finalFailures > 0 ? " \(finalFailures) skipped." : "")
-                self.scan()
+                self.lastActionMessage = "Moved \(finalTrashed) duplicate file(s) to Trash (\(finalFreed.bytesText) selected size)." + (finalFailures > 0 ? " \(finalFailures) skipped after verification or could not be moved." : "")
+                self.error = finalFailures > 0 ? "Some selected files changed or could not be moved. Review the operation summary." : nil
+                self.scan(preservingActionStatus: true)
             }
         }
     }
@@ -337,8 +361,9 @@ final class DuplicateStore: ObservableObject {
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.working = false
-                self.lastActionMessage = "APFS-consolidated \(finalConsolidated) file(s) into copy-on-write clones (\(finalSaved.bytesText) saved without deleting any copy)." + (finalFailures > 0 ? " \(finalFailures) skipped." : "")
-                self.scan()
+                self.lastActionMessage = "APFS-consolidated \(finalConsolidated) file(s) into copy-on-write clones (about \(finalSaved.bytesText) of file data now shared; all paths remain)." + (finalFailures > 0 ? " \(finalFailures) skipped after verification or could not be converted." : "")
+                self.error = finalFailures > 0 ? "Some selected files changed or could not be consolidated. Review the operation summary." : nil
+                self.scan(preservingActionStatus: true)
             }
         }
     }
@@ -349,32 +374,41 @@ final class DuplicateStore: ObservableObject {
         roots: [URL],
         minBytes: Int64,
         onProgress: @Sendable (String) -> Void
-    ) -> [DuplicateGroup] {
+    ) -> DuplicateScanResult {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .isPackageKey, .fileSizeKey, .isUbiquitousItemKey]
 
         var bySize: [Int64: [DuplicateCandidate]] = [:]
         var scanned = 0
+        var incompletePaths = 0
 
         for root in roots {
             guard let enumerator = fm.enumerator(
                 at: root,
                 includingPropertiesForKeys: keys,
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-            ) else { continue }
+                options: [.skipsHiddenFiles, .skipsPackageDescendants],
+                errorHandler: { _, _ in
+                    incompletePaths += 1
+                    return true
+                }
+            ) else { incompletePaths += 1; continue }
 
             for case let url as URL in enumerator {
-                if Task.isCancelled { return [] }
+                if Task.isCancelled { return DuplicateScanResult(groups: [], incompletePaths: incompletePaths) }
                 let name = url.lastPathComponent
                 if name == "node_modules" || name == ".git" || name == "DerivedData" || name == "Library" {
                     enumerator.skipDescendants()
                     continue
                 }
-                guard let vals = try? url.resourceValues(forKeys: Set(keys)),
-                      vals.isRegularFile == true,
+                guard let vals = try? url.resourceValues(forKeys: Set(keys)) else {
+                    incompletePaths += 1
+                    continue
+                }
+                guard vals.isRegularFile == true,
                       vals.isSymbolicLink != true,
                       vals.isUbiquitousItem != true else { continue }
-                guard let info = DuplicateAPFS.probe(url), info.size >= minBytes else { continue }
+                guard let info = DuplicateAPFS.probe(url) else { incompletePaths += 1; continue }
+                guard info.size >= minBytes else { continue }
 
                 scanned += 1
                 if scanned % 500 == 0 {
@@ -400,25 +434,25 @@ final class DuplicateStore: ObservableObject {
 
         var byPartial: [String: [DuplicateCandidate]] = [:]
         for group in sizeCandidates {
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return DuplicateScanResult(groups: [], incompletePaths: incompletePaths) }
             for item in group {
                 if let pHash = partialHash(item.url) {
                     byPartial["\(item.size)-\(pHash)", default: []].append(item)
-                }
+                } else { incompletePaths += 1 }
             }
         }
 
         var byFull: [String: [DuplicateCandidate]] = [:]
         for group in byPartial.values where group.count > 1 {
-            if Task.isCancelled { return [] }
+            if Task.isCancelled { return DuplicateScanResult(groups: [], incompletePaths: incompletePaths) }
             for item in group {
                 if let fHash = fullHash(item.url) {
                     byFull[fHash, default: []].append(item)
-                }
+                } else { incompletePaths += 1 }
             }
         }
 
-        return byFull.compactMap { hash, items in
+        let groups: [DuplicateGroup] = byFull.compactMap { hash, items -> DuplicateGroup? in
             guard items.count > 1, let first = items.first else { return nil }
             // Filter out groups where every item is the exact same hardlink inode
             let uniqueInodes = Set(items.map { "\($0.device):\($0.inode)" })
@@ -431,6 +465,7 @@ final class DuplicateStore: ObservableObject {
             )
         }
         .sorted { $0.reclaimableBytes > $1.reclaimableBytes }
+        return DuplicateScanResult(groups: groups, incompletePaths: incompletePaths)
     }
 
     private nonisolated static func partialHash(_ url: URL, byteCount: Int = 4096) -> String? {
@@ -499,7 +534,7 @@ struct DuplicatesPage: View {
                         }
                         Text(store.statusText)
                             .font(.system(size: 13))
-                            .foregroundStyle(Theme.secondaryText)
+                            .foregroundStyle(store.scanIncompletePaths > 0 ? Theme.warning : Theme.secondaryText)
                         Spacer()
                         if !store.groups.isEmpty {
                             Button("Keep Oldest") { store.applySelection(.keepOldest) }.buttonStyle(.pillSecondary)
@@ -509,7 +544,7 @@ struct DuplicatesPage: View {
                     }
 
                     if let msg = store.lastActionMessage {
-                        Tag(text: msg, color: Glow.lime.color)
+                        Tag(text: msg, color: store.error == nil ? Theme.success : Theme.danger)
                     }
                     if let err = store.error {
                         Tag(text: err, color: Theme.danger)
@@ -517,13 +552,21 @@ struct DuplicatesPage: View {
                 }
             }
 
-            if store.groups.isEmpty && !store.scanning {
+            if store.groups.isEmpty {
                 GlowCard(glow: .violet, style: .plain, padding: 28) {
                     VStack(alignment: .leading, spacing: 8) {
-                        Label("Find exact duplicates & reclaim APFS space", systemImage: "doc.on.doc")
+                        Label(store.scanning ? "Checking the folders you chose" : "Find exact duplicates & reclaim APFS space", systemImage: store.scanning ? "magnifyingglass" : "doc.on.doc")
                             .font(.system(size: 16, weight: .semibold))
-                        Text("Scans with Size → 4 KB Hash → Full SHA-256. You can either move extra copies to the Trash or consolidate them into zero-byte APFS clones without deleting any file.")
-                            .font(.system(size: 13)).foregroundStyle(Theme.secondaryText)
+                        if store.scanning {
+                            HStack(spacing: 10) {
+                                ProgressView().controlSize(.small).tint(Theme.accent)
+                                Text(store.statusText).font(.system(size: 13)).foregroundStyle(Theme.secondaryText)
+                            }
+                            .padding(.top, 3)
+                        } else {
+                            Text(store.error ?? "Scans with size, partial hash, then full SHA-256. Review every copy before moving it to Trash, or consolidate compatible APFS copies while keeping their paths.")
+                                .font(.system(size: 13)).foregroundStyle(store.error == nil ? Theme.secondaryText : Theme.danger)
+                        }
                     }
                 }
             } else {
@@ -538,7 +581,7 @@ struct DuplicatesPage: View {
                                     if group.reclaimableBytes > 0 {
                                         Tag(text: "Reclaimable \(group.reclaimableBytes.bytesText)", color: Theme.accent)
                                     } else {
-                                        Tag(text: "Already APFS-shared / Hardlinked", color: Glow.sage.color)
+                                        Tag(text: "Already APFS-shared / Hardlinked", color: Theme.secondaryText)
                                     }
                                 }
                                 Divider().overlay(Theme.hairline)
@@ -564,7 +607,7 @@ struct DuplicatesPage: View {
                                         }
                                         Spacer()
                                         if file.isHardlink {
-                                            Tag(text: "Hardlink", color: Glow.sage.color)
+                                            Tag(text: "Hardlink", color: Theme.secondaryText)
                                         } else if file.cloneID != 0 && file.sharesAllBlocks {
                                             Tag(text: "APFS Clone", color: Glow.blue.color)
                                         }
@@ -588,7 +631,7 @@ struct DuplicatesPage: View {
         }
         .bottomBar(!store.selectedToTrash.isEmpty) {
             HStack(spacing: 12) {
-                Text("\(store.selectedToTrash.count) selected · \(store.selectedBytes.bytesText)")
+                        Text("\(store.selectedToTrash.count) selected · \(store.selectedBytes.bytesText) file size")
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 Button("APFS CoW Consolidate") {
@@ -604,7 +647,7 @@ struct DuplicatesPage: View {
                 Button("Move to Trash") {
                     confirmTrash = ConfirmAction(
                         title: "Move \(store.selectedToTrash.count) duplicates to Trash?",
-                        message: "Reclaims \(store.selectedBytes.bytesText). At least one verified copy of every group will be kept.",
+                        message: "Moves the selected copies to Trash and keeps at least one verified copy in every group. The selected files total \(store.selectedBytes.bytesText); actual free-space change may be smaller for APFS clones, hard links, or filesystem accounting.",
                         button: "Move to Trash"
                     ) {
                         store.trashSelected()

@@ -24,8 +24,7 @@ struct WidmutApp: App {
                         }
                     }
                 }
-                .frame(minWidth: 1160, minHeight: 720)
-                .preferredColorScheme(.dark)
+                .frame(minWidth: 1080, minHeight: 700)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1420, height: 900)
@@ -39,7 +38,7 @@ struct WidmutApp: App {
                 Button("Check for Updates…") { delegate.updater?.checkForUpdates(nil) }
             }
             CommandMenu("Go") {
-                ForEach(Page.allCases) { page in
+                ForEach(Page.navigation) { page in
                     Button(page.title) { model.page = page }
                         .keyboardShortcut(page.shortcut, modifiers: .command)
                 }

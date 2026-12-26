@@ -5,6 +5,7 @@ struct CleanPage: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var scan: Scan<SectionReport>
     @ViewState private var confirmTrash: ConfirmAction?
+    @ViewState private var confirmThinSnapshots: ConfirmAction?
 
     private var store: NativeCleanupStore { model.nativeClean }
 
@@ -21,11 +22,16 @@ struct CleanPage: View {
                             Text(store.scanning ? "Scanning System Data & Caches…" : "System Data & Cleanup Explorer")
                                 .font(.system(size: 16, weight: .semibold))
                             HStack(spacing: 14) {
-                                Label("Physical free: \(store.diskMetrics.physicalFreeBytes.bytesText)", systemImage: "internaldrive")
-                                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondaryText)
-                                if store.diskMetrics.purgeableBytes > 0 {
-                                    Text("•  Purgeable: \(store.diskMetrics.purgeableBytes.bytesText)")
-                                        .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
+                                if store.diskMetrics.isAvailable {
+                                    Label("Physical free: \(store.diskMetrics.physicalFreeBytes.bytesText)", systemImage: "internaldrive")
+                                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                                    if store.diskMetrics.purgeableBytes > 0 {
+                                        Text("•  Purgeable: \(store.diskMetrics.purgeableBytes.bytesText)")
+                                            .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
+                                    }
+                                } else {
+                                    Label("Storage reading unavailable", systemImage: "exclamationmark.circle")
+                                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.warning)
                                 }
                                 Text("•  Found: \(store.totalFoundBytes.bytesText)")
                                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
@@ -45,12 +51,18 @@ struct CleanPage: View {
                             Text("\(store.snapshots.count) Time Machine local snapshot(s) are holding System Data space.")
                                 .font(.system(size: 12.5)).foregroundStyle(Theme.secondaryText)
                             Spacer()
-                            Button(store.thinningSnapshots ? "Thinning snapshots…" : "Thin Snapshots") { store.thinLocalSnapshots() }
+                            Button(store.thinningSnapshots ? "Thinning snapshots…" : "Thin Snapshots") {
+                                confirmThinSnapshots = ConfirmAction(
+                                    title: "Ask macOS to thin local snapshots?",
+                                    message: "Widmut will ask macOS to reclaim up to 20 GB from local Time Machine snapshots. macOS decides what can be removed; snapshot history may change and the space recovered is not guaranteed.",
+                                    button: "Ask macOS to Thin"
+                                ) { store.thinLocalSnapshots() }
+                            }
                                 .buttonStyle(.pillSecondary)
                                 .disabled(store.scanning || store.cleaning)
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.primaryText.opacity(0.04)))
                     }
 
                     if store.scanning {
@@ -64,6 +76,12 @@ struct CleanPage: View {
                         Label(summary, systemImage: store.lastActionIsError ? "exclamationmark.triangle" : "checkmark.circle")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(store.lastActionIsError ? Theme.danger : Theme.secondaryText)
+                    }
+                    if !store.scanning, let warning = store.scanWarningMessage {
+                        Label(warning, systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(Theme.warning)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
@@ -166,7 +184,7 @@ struct CleanPage: View {
 
                                 if cat.items.isEmpty {
                                     Label("No large items found in \(cat.kind.rawValue).", systemImage: "checkmark.circle.fill")
-                                        .font(.system(size: 13)).foregroundStyle(Glow.lime.color)
+                                        .font(.system(size: 13)).foregroundStyle(Theme.success)
                                         .padding(.vertical, 16)
                                 } else {
                                     LazyVStack(spacing: 8) {
@@ -248,7 +266,7 @@ struct CleanPage: View {
                 Button(store.cleaning ? "Moving to Trash…" : "Move Selected to Trash") {
                     confirmTrash = ConfirmAction(
                         title: "Move \(store.selectedURLs.count) items to Trash?",
-                        message: "Frees about \(store.selectedBytes.bytesText). You can restore anything from macOS Trash if needed.",
+                        message: "Moves the selected items to Trash. Their measured allocated size is about \(store.selectedBytes.bytesText), but macOS may reclaim less because of shared blocks, snapshots, or filesystem accounting. You can restore items from Trash.",
                         button: "Move to Trash"
                     ) {
                         store.moveSelectedToTrash()
@@ -263,5 +281,6 @@ struct CleanPage: View {
             .shadow(color: .black.opacity(0.22), radius: 14, y: 5)
         }
         .confirmation($confirmTrash)
+        .confirmation($confirmThinSnapshots)
     }
 }

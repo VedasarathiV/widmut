@@ -6,6 +6,7 @@ import SwiftUI
 // MARK: - Consistent Disk Metrics (Single Source of Truth)
 
 struct AccurateDiskMetrics: Sendable {
+    let isAvailable: Bool
     let totalBytes: Int64
     let physicalFreeBytes: Int64
     let availableInclPurgeableBytes: Int64
@@ -22,10 +23,12 @@ struct AccurateDiskMetrics: Sendable {
         let vals = try? root.resourceValues(forKeys: keys)
         let total = Int64(vals?.volumeTotalCapacity ?? 0)
         let free = Int64(vals?.volumeAvailableCapacity ?? 0)
-        let available = vals?.volumeAvailableCapacityForImportantUsage ?? free
+        let available = vals?.volumeAvailableCapacityForImportantUsage.map { Int64($0) } ?? free
+        let isAvailable = vals?.volumeTotalCapacity != nil && vals?.volumeAvailableCapacity != nil && total > 0
         let purgeable = max(0, available - free)
         let used = max(0, total - available)
         return AccurateDiskMetrics(
+            isAvailable: isAvailable,
             totalBytes: total,
             physicalFreeBytes: free,
             availableInclPurgeableBytes: available,
@@ -102,6 +105,21 @@ struct NativeCleanupCategory: Identifiable, Sendable {
     var totalBytes: Int64 { items.reduce(0) { $0 + $1.sizeBytes } }
 }
 
+private struct NativeCleanupScanResult: Sendable {
+    let categories: [NativeCleanupCategory]
+    let unreadableLocations: Int
+}
+
+private struct SnapshotInventory: Sendable {
+    let names: [String]
+    let failed: Bool
+}
+
+private struct FolderInventory: Sendable {
+    let items: [CleanableFileEntry]
+    let unreadableLocations: Int
+}
+
 // MARK: - Native Cleanup & System Data Scanner
 
 @MainActor
@@ -116,6 +134,7 @@ final class NativeCleanupStore: ObservableObject {
     @Published var progressText = ""
     @Published var lastActionSummary: String?
     @Published var lastActionIsError = false
+    @Published var scanWarningMessage: String?
     @Published var diskMetrics = AccurateDiskMetrics.current()
 
     var onBusyChange: ((Bool) -> Void)?
@@ -159,12 +178,21 @@ final class NativeCleanupStore: ObservableObject {
         let selectedBeforeScan = selectedURLs
 
         Task.detached(priority: .userInitiated) { [weak self, selectedBeforeScan] in
-            let cats = Self.performFullScan()
-            let snaps = Self.listTimeMachineSnapshots()
+            let result = Self.performFullScan()
+            let snapshotInventory = Self.listTimeMachineSnapshots()
+            let cats = result.categories
             await MainActor.run { [weak self] in
                 guard let self else { return }
                 self.categories = cats
-                self.snapshots = snaps
+                self.snapshots = snapshotInventory.names
+                var warnings: [String] = []
+                if result.unreadableLocations > 0 {
+                    warnings.append("\(result.unreadableLocations) file or folder location(s) could not be measured.")
+                }
+                if snapshotInventory.failed {
+                    warnings.append("macOS did not return Time Machine snapshot status.")
+                }
+                self.scanWarningMessage = warnings.isEmpty ? nil : warnings.joined(separator: " ")
                 let availableURLs = Set(cats.flatMap(\.items).map(\.url))
                 self.selectedURLs = selectedBeforeScan.intersection(availableURLs)
                 if !cats.contains(where: { $0.kind == self.activeCategory }),
@@ -262,7 +290,8 @@ final class NativeCleanupStore: ObservableObject {
             } catch {
                 launchError = error.localizedDescription
             }
-            let remaining = Self.listTimeMachineSnapshots()
+            let snapshotInventory = Self.listTimeMachineSnapshots()
+            let remaining = snapshotInventory.names
             let finalStatus = status
             let finalLaunchError = launchError
             await MainActor.run { [weak self] in
@@ -271,17 +300,17 @@ final class NativeCleanupStore: ObservableObject {
                 self.cleaning = false
                 self.thinningSnapshots = false
                 self.diskMetrics = AccurateDiskMetrics.current()
-                self.lastActionIsError = finalStatus != 0
-                self.lastActionSummary = finalStatus == 0
+                self.lastActionIsError = finalStatus != 0 || snapshotInventory.failed
+                self.lastActionSummary = finalStatus == 0 && !snapshotInventory.failed
                     ? "macOS completed the snapshot thinning request. Remaining snapshots: \(remaining.count)."
-                    : "macOS couldn’t thin the snapshots (exit \(finalStatus))." + (finalLaunchError.map { " \($0)" } ?? "")
+                    : "macOS couldn’t confirm snapshot thinning (exit \(finalStatus))." + (finalLaunchError.map { " \($0)" } ?? "")
             }
         }
     }
 
     // MARK: - Parallel Directory Walkers
 
-    private nonisolated static func performFullScan() -> [NativeCleanupCategory] {
+    private nonisolated static func performFullScan() -> NativeCleanupScanResult {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let lib = home.appendingPathComponent("Library")
 
@@ -305,10 +334,13 @@ final class NativeCleanupStore: ObservableObject {
         ]
 
         var results: [NativeCleanupCategory] = []
+        var unreadableLocations = 0
         for (kind, roots, minBytes) in specs {
             var entries: [CleanableFileEntry] = []
             for root in roots {
-                entries.append(contentsOf: immediateChildrenSizes(in: root, minBytes: minBytes))
+                let inventory = immediateChildrenSizes(in: root, minBytes: minBytes)
+                entries.append(contentsOf: inventory.items)
+                unreadableLocations += inventory.unreadableLocations
             }
             entries.sort { $0.sizeBytes > $1.sizeBytes }
             results.append(NativeCleanupCategory(kind: kind, items: entries))
@@ -316,31 +348,43 @@ final class NativeCleanupStore: ObservableObject {
 
         // Installers in ~/Downloads
         let installers = findInstallers(in: home.appendingPathComponent("Downloads"))
-        results.append(NativeCleanupCategory(kind: .installers, items: installers))
+        results.append(NativeCleanupCategory(kind: .installers, items: installers.items))
+        unreadableLocations += installers.unreadableLocations
 
-        return results.sorted { $0.totalBytes > $1.totalBytes }
+        return NativeCleanupScanResult(
+            categories: results.sorted { $0.totalBytes > $1.totalBytes },
+            unreadableLocations: unreadableLocations
+        )
     }
 
-    private nonisolated static func immediateChildrenSizes(in dir: URL, minBytes: Int64) -> [CleanableFileEntry] {
+    private nonisolated static func immediateChildrenSizes(in dir: URL, minBytes: Int64) -> FolderInventory {
         let fm = FileManager.default
-        guard let children = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+        guard fm.fileExists(atPath: dir.path) else { return FolderInventory(items: [], unreadableLocations: 0) }
+        let children: [URL]
+        do {
+            children = try fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            return FolderInventory(items: [], unreadableLocations: 1)
+        }
 
         var items: [CleanableFileEntry] = []
+        var unreadable = 0
         for child in children {
             let name = child.lastPathComponent
             if name.hasPrefix("com.apple.") && (dir.lastPathComponent == "Application Support" || dir.lastPathComponent == "Containers") {
                 continue
             }
             let vals = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
+            if vals == nil { unreadable += 1; continue }
             if vals?.isSymbolicLink == true { continue }
             let isDir = vals?.isDirectory ?? false
-            let size: Int64 = isDir
-                ? allocatedDirSize(child)
-                : Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0)
+            let measured = isDir ? allocatedDirSize(child) : (Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0), 0)
+            let size = measured.0
+            unreadable += measured.1
             guard size >= minBytes else { continue }
             items.append(CleanableFileEntry(
                 url: child,
@@ -350,21 +394,29 @@ final class NativeCleanupStore: ObservableObject {
                 isDirectory: isDir
             ))
         }
-        return items
+        return FolderInventory(items: items, unreadableLocations: unreadable)
     }
 
-    private nonisolated static func findInstallers(in downloads: URL) -> [CleanableFileEntry] {
+    private nonisolated static func findInstallers(in downloads: URL) -> FolderInventory {
         let fm = FileManager.default
         let exts: Set<String> = ["dmg", "pkg", "iso", "xip"]
-        guard let children = try? fm.contentsOfDirectory(
-            at: downloads,
-            includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey],
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
+        guard fm.fileExists(atPath: downloads.path) else { return FolderInventory(items: [], unreadableLocations: 0) }
+        let children: [URL]
+        do {
+            children = try fm.contentsOfDirectory(
+                at: downloads,
+                includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )
+        } catch {
+            return FolderInventory(items: [], unreadableLocations: 1)
+        }
 
         var list: [CleanableFileEntry] = []
+        var unreadable = 0
         for child in children where exts.contains(child.pathExtension.lowercased()) {
             let vals = try? child.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey])
+            if vals == nil { unreadable += 1; continue }
             let size = Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0)
             guard size > 0 else { continue }
             list.append(CleanableFileEntry(
@@ -375,39 +427,49 @@ final class NativeCleanupStore: ObservableObject {
                 isDirectory: false
             ))
         }
-        return list.sorted { $0.sizeBytes > $1.sizeBytes }
+        return FolderInventory(items: list.sorted { $0.sizeBytes > $1.sizeBytes }, unreadableLocations: unreadable)
     }
 
-    private nonisolated static func allocatedDirSize(_ url: URL) -> Int64 {
+    private nonisolated static func allocatedDirSize(_ url: URL) -> (Int64, Int) {
         let fm = FileManager.default
+        var unreadable = 0
         guard let enumr = fm.enumerator(
             at: url,
             includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey, .isUbiquitousItemKey],
-            options: []
-        ) else { return 0 }
+            options: [],
+            errorHandler: { _, _ in
+                unreadable += 1
+                return true
+            }
+        ) else { return (0, 1) }
         var total: Int64 = 0
         for case let fileURL as URL in enumr {
-            guard let vals = try? fileURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey, .isUbiquitousItemKey]),
-                  vals.isRegularFile == true,
-                  vals.isUbiquitousItem != true else { continue }
+            guard let vals = try? fileURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey, .isUbiquitousItemKey]) else {
+                unreadable += 1
+                continue
+            }
+            guard vals.isRegularFile == true, vals.isUbiquitousItem != true else { continue }
             total += Int64(vals.totalFileAllocatedSize ?? vals.fileAllocatedSize ?? 0)
         }
-        return total
+        return (total, unreadable)
     }
 
-    private nonisolated static func listTimeMachineSnapshots() -> [String] {
+    private nonisolated static func listTimeMachineSnapshots() -> SnapshotInventory {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
         p.arguments = ["listlocalsnapshots", "/"]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return [] }
+        do { try p.run() } catch { return SnapshotInventory(names: [], failed: true) }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        return text.split(separator: "\n")
+        guard p.terminationStatus == 0, let text = String(data: data, encoding: .utf8) else {
+            return SnapshotInventory(names: [], failed: true)
+        }
+        let names = text.split(separator: "\n")
             .map(String.init)
             .filter { $0.hasPrefix("com.apple.TimeMachine.") }
+        return SnapshotInventory(names: names, failed: false)
     }
 }

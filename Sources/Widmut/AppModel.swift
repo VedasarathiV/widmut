@@ -2,11 +2,10 @@ import SwiftUI
 
 enum PageSection: String, CaseIterable, Identifiable {
     case home = "Your Mac"
-    case space = "Space & files"
-    case cleanup = "Cleanup & apps"
-    case developer = "Developer & AI"
+    case storage = "Storage & Files"
+    case apps = "Applications & Development"
     case system = "System"
-    case safety = "Privacy & history"
+    case intelligence = "Intelligence"
     case settings = "Preferences"
 
     var id: String { rawValue }
@@ -14,11 +13,10 @@ enum PageSection: String, CaseIterable, Identifiable {
     var pages: [Page] {
         switch self {
         case .home: [.overview]
-        case .space: [.recovery, .storage, .duplicates]
-        case .cleanup: [.cleanup, .uninstall]
-        case .developer: [.devtools, .models]
+        case .storage: [.storage, .duplicates, .cleanup, .recovery]
+        case .apps: [.uninstall, .devtools]
         case .system: [.optimize, .power, .network]
-        case .safety: [.privacy, .activity]
+        case .intelligence: [.models, .privacy, .activity]
         case .settings: [.settings]
         }
     }
@@ -32,6 +30,10 @@ enum Page: String, CaseIterable, Identifiable {
     case overview, recovery, cleanup, uninstall, devtools, optimize, storage, duplicates, power, network, models, privacy, activity, settings
 
     var id: String { rawValue }
+
+    /// Recovery is a guided workflow opened from Overview and Storage, not a second
+    /// top-level destination beside those pages.
+    static var navigation: [Page] { allCases.filter { $0 != .recovery } }
 
     var title: String {
         switch self {
@@ -71,15 +73,8 @@ enum Page: String, CaseIterable, Identifiable {
         }
     }
 
-    var glow: Glow {
-        switch self {
-        case .overview, .activity, .models, .duplicates: .violet
-        case .recovery, .storage, .network: .blue
-        case .cleanup: .magenta
-        case .uninstall, .privacy, .devtools, .power: .ember
-        case .optimize, .settings: .sage
-        }
-    }
+    /// Feature icons use Widmut's single accent. Status colors remain semantic.
+    var glow: Glow { .graphite }
 
     var subtitle: String {
         switch self {
@@ -87,7 +82,7 @@ enum Page: String, CaseIterable, Identifiable {
         case .recovery: "A measured plan for making room"
         case .cleanup: "Caches, logs and leftovers of removed apps"
         case .uninstall: "Uninstall apps and Homebrew packages; review leftover files"
-        case .devtools: "Listening localhost ports and .gitignore-verified project build junk"
+        case .devtools: "Listening ports and verified project build junk"
         case .optimize: "Refresh system caches and services"
         case .storage: "See what takes the space and clean it up"
         case .duplicates: "Find exact duplicates & consolidate with APFS copy-on-write clones"

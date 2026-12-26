@@ -4,7 +4,7 @@ import SwiftUI
 struct DotMatrixText: View {
     let text: String
     var dot: CGFloat = 4
-    var color: Color = .white
+    var color: Color = Theme.primaryText
 
     private static let glyphs: [Character: [String]] = [
         "0": ["01110", "10001", "10011", "10101", "11001", "10001", "01110"],

@@ -76,7 +76,7 @@ struct Shimmer: ViewModifier {
             .overlay {
                 if active && !Motion.reduced {
                     GeometryReader { geo in
-                        LinearGradient(colors: [.clear, .white.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
+                        LinearGradient(colors: [.clear, Theme.primaryText.opacity(0.35), .clear], startPoint: .leading, endPoint: .trailing)
                             .frame(width: geo.size.width * 0.45)
                             .offset(x: phase * geo.size.width * 1.4)
                             .blendMode(.plusLighter)

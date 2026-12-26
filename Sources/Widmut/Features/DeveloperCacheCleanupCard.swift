@@ -28,7 +28,7 @@ struct DeveloperCacheCleanupCard: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "hammer.fill")
                         .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Glow.lime.color)
+                        .foregroundStyle(Theme.success)
                         .frame(width: 22, height: 22)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Developer caches").cardTitle()
@@ -94,7 +94,7 @@ struct DeveloperCacheCleanupCard: View {
                                      ? "No cache folder found"
                                      : "\(row.fileCount.formatted()) files · \(row.bytes.bytesText)")
                                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.secondaryText)
-                                if !row.complete { Tag(text: "Partial estimate", color: .orange) }
+                                if !row.complete { Tag(text: "Partial estimate", color: Theme.warning) }
                             }
                             .padding(.vertical, 7)
                             .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
@@ -122,7 +122,7 @@ struct DeveloperCacheCleanupCard: View {
                 if let message {
                     Label(message, systemImage: messageIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(messageIsWarning ? Theme.secondaryText : Glow.lime.color)
+                        .foregroundStyle(messageIsWarning ? Theme.warning : Theme.success)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
             }

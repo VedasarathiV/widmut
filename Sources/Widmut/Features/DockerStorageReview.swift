@@ -218,7 +218,7 @@ struct DockerStorageReviewSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 10) {
-                Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(Glow.lime.color)
+                Image(systemName: "shippingbox.and.arrow.backward").foregroundStyle(Theme.success)
                     .font(.system(size: 18, weight: .semibold))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Docker storage review").font(.system(size: 17, weight: .semibold))
@@ -233,7 +233,7 @@ struct DockerStorageReviewSheet: View {
                 .font(.system(size: 11)).foregroundStyle(Theme.tertiaryText).fixedSize(horizontal: false, vertical: true)
             if let message = store.dockerImageRemovalMessage {
                 Label(message, systemImage: store.dockerImageRemovalFailed ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                    .font(.system(size: 11)).foregroundStyle(store.dockerImageRemovalFailed ? Theme.danger : Glow.lime.color)
+                    .font(.system(size: 11)).foregroundStyle(store.dockerImageRemovalFailed ? Theme.danger : Theme.success)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Group {
@@ -254,7 +254,7 @@ struct DockerStorageReviewSheet: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if store.dockerDetails.isEmpty {
                     VStack(spacing: 10) {
-                        Image(systemName: "checkmark.circle").font(.system(size: 24)).foregroundStyle(Glow.lime.color)
+                        Image(systemName: "checkmark.circle").font(.system(size: 24)).foregroundStyle(Theme.success)
                         Text("No Docker objects to review").font(.system(size: 14, weight: .semibold))
                         Text("This engine returned an empty storage report.").font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
                     }
@@ -295,7 +295,7 @@ struct DockerStorageReviewSheet: View {
     private func section(_ kind: DockerStorageObjectKind, items: [DockerStorageObject]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 7) {
-                Image(systemName: kind.symbol).foregroundStyle(Glow.lime.color)
+                Image(systemName: kind.symbol).foregroundStyle(Theme.success)
                 Text(kind.title).font(.system(size: 12, weight: .semibold))
                 Text("\(items.count)").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.tertiaryText)
             }

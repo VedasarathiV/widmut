@@ -115,7 +115,7 @@ struct SpaceRecoveryPage: View {
                     ?? (report?.tally.map { "\($0) found in supported categories. Preview them first; actual free-space change can differ." }
                     ?? "Preview supported caches and logs before deciding what to remove."),
             status: clean.scanning ? "Scanning" : clean.error != nil ? (report == nil ? "Needs attention" : "Showing last result") : report == nil ? "Not checked" : "Preview available",
-            statusColor: clean.scanning ? Glow.blue.color : clean.error != nil ? (report == nil ? Theme.danger : Glow.ember.color) : Theme.accent,
+            statusColor: clean.scanning ? Theme.accent : clean.error != nil ? (report == nil ? Theme.danger : Theme.warning) : Theme.accent,
             actionTitle: "Review cleanup",
             action: { withAnimation(Motion.page) { model.page = .cleanup } }
         )
@@ -159,7 +159,7 @@ struct SpaceRecoveryPage: View {
             value: value,
             detail: detail,
             status: map.loading ? "Scanning" : map.error != nil ? (checked ? "Showing last result" : "Needs attention") : checked ? "Review available" : "Not checked",
-            statusColor: map.loading ? Glow.blue.color : map.error != nil ? (checked ? Glow.ember.color : Theme.danger) : Theme.accent,
+            statusColor: map.loading ? Theme.accent : map.error != nil ? (checked ? Theme.warning : Theme.danger) : Theme.accent,
             actionTitle: "Review storage",
             action: { withAnimation(Motion.page) { model.page = .storage } }
         )
@@ -176,7 +176,7 @@ struct SpaceRecoveryPage: View {
             }
         }
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.035)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.primaryText.opacity(0.035)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Theme.hairline))
     }
 
@@ -190,7 +190,7 @@ struct SpaceRecoveryPage: View {
                 } label: {
                     HStack(spacing: 11) {
                         Image(systemName: "hammer.fill").font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Glow.lime.color).frame(width: 20)
+                            .foregroundStyle(Theme.accent).frame(width: 20)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Developer storage").cardTitle()
                             Text("Xcode and package caches are in Temporary files. Open this section to inspect Docker and VM storage.")

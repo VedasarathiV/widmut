@@ -15,13 +15,13 @@ struct RootView: View {
             ZStack {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        VStack(alignment: .leading, spacing: 22) {
+                        VStack(alignment: .leading, spacing: WidmutSpacing.section) {
                             PageHeader(page: model.page, monitor: model.status)
                             content
                         }
-                        .padding(.horizontal, 34)
-                        .padding(.top, 30)
-                        .padding(.bottom, 36)
+                        .padding(.horizontal, WidmutSpacing.page)
+                        .padding(.top, 26)
+                        .padding(.bottom, 32)
                         .frame(maxWidth: 1460, alignment: .leading)
                         .frame(maxWidth: .infinity)
                     }
@@ -53,7 +53,7 @@ struct RootView: View {
             }
             .animation(Motion.page, value: model.page)
         }
-        .background(AmbientBackground())
+        .background(Theme.background.ignoresSafeArea())
         .sheet(item: $model.session, onDismiss: model.sessionDismissed) { session in
             RunSheet(session: session)
         }
@@ -139,26 +139,26 @@ struct PageHeader: View {
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             ZStack {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(page.glow.color.opacity(0.13))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Theme.accent.opacity(0.12))
                 Image(systemName: page.symbol)
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(page.glow.color)
+                    .foregroundStyle(Theme.accent)
             }
-            .frame(width: 48, height: 48)
+            .frame(width: 42, height: 42)
             .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(PageSection.section(for: page).rawValue.uppercased())
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
-                    .tracking(1.1)
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.8)
                     .foregroundStyle(Theme.tertiaryText)
                 Text(page.title)
-                    .font(.system(size: 29, weight: .bold, design: .rounded))
+                    .font(WidmutTypography.pageTitle)
                     .foregroundStyle(Theme.primaryText)
                     .contentTransition(.opacity)
                 Text(page.subtitle)
-                    .font(.system(size: 13.5))
+                    .font(.system(size: 13))
                     .foregroundStyle(Theme.secondaryText)
                     .lineLimit(2)
             }
@@ -176,23 +176,28 @@ private struct SystemReadout: View {
 
     private var color: Color {
         if monitor.failed != nil { return Theme.danger }
-        return monitor.isLive ? Glow.lime.color : monitor.checkedAt == nil ? Theme.tertiaryText : Glow.blue.color
+        return monitor.isLive ? Theme.success : monitor.checkedAt == nil ? Theme.tertiaryText : Theme.warning
+    }
+
+    private var macIdentity: String {
+        let hardware = monitor.status?.hardware
+        let model = hardware?.model ?? "This Mac"
+        guard let version = hardware?.os_version, !version.isEmpty else { return model }
+        let versionLabel = version.lowercased().hasPrefix("macos ") ? version : "macOS \(version)"
+        return "\(model) · \(versionLabel)"
     }
 
     var body: some View {
         HStack(spacing: 10) {
             Circle().fill(color).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(monitor.failed != nil ? "Status needs a retry" : monitor.isLive ? "Live system status" : "Last system update")
+                Text(monitor.failed != nil ? "Status needs a retry" : monitor.isLive ? "Live system status" : "System status")
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(Theme.primaryText)
-                if let checked = monitor.checkedAt {
-                    Text("Updated \(checked, style: .relative)")
-                        .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
-                } else {
-                    Text(monitor.failed != nil ? "Open Overview to retry" : "Read-only monitoring")
-                        .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
-                }
+                Text(macIdentity).font(.system(size: 10.5)).foregroundStyle(Theme.secondaryText).lineLimit(1)
+                Text(monitor.checkedAt.map { "Updated \($0.formatted(.relative(presentation: .named)))" } ??
+                     (monitor.failed != nil ? "Open Overview to retry" : "Read-only monitoring"))
+                    .font(.system(size: 10)).foregroundStyle(Theme.tertiaryText)
             }
         }
         .padding(.horizontal, 13)
@@ -220,11 +225,10 @@ struct Sidebar: View {
                     Text("Care for your Mac").font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
                 }
                 Spacer(minLength: 0)
-                Circle().fill(Theme.accent).frame(width: 7, height: 7)
             }
             .padding(.horizontal, 12)
-            .padding(.top, 28)
-            .padding(.bottom, 19)
+            .padding(.top, 24)
+            .padding(.bottom, 16)
 
             Button {
                 showPalette = true
@@ -246,16 +250,16 @@ struct Sidebar: View {
             .padding(.bottom, 18)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 12) {
                     ForEach(PageSection.allCases) { section in
                         VStack(alignment: .leading, spacing: 3) {
                             Text(section.rawValue.uppercased())
-                                .font(.system(size: 9.5, weight: .bold, design: .rounded))
-                                .tracking(1.0)
+                                .font(.system(size: 10, weight: .semibold))
+                                .tracking(0.7)
                                 .foregroundStyle(Theme.tertiaryText)
                                 .padding(.horizontal, 12)
                                 .padding(.bottom, 4)
-                            ForEach(section.pages) { page in
+                            ForEach(section.pages.filter { Page.navigation.contains($0) }) { page in
                                 SidebarItem(page: page, selected: model.page == page,
                                             busy: model.busy.contains(page), namespace: selection) {
                                     withAnimation(Motion.page) { model.page = page }
@@ -270,7 +274,7 @@ struct Sidebar: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
-                    Image(systemName: "lock.shield.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Glow.lime.color)
+                    Image(systemName: "lock.shield.fill").font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.success)
                     Text("Private on this Mac").font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
                     Spacer(minLength: 0)
                     if model.power.keepAwakeMode != .off { Tag(text: "Awake", color: Theme.accent) }
@@ -281,7 +285,7 @@ struct Sidebar: View {
             .padding(.horizontal, 13).padding(.top, 12).padding(.bottom, 18)
         }
         .padding(.horizontal, 8)
-        .frame(width: 248)
+        .frame(width: 250)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Theme.sidebar)
         .overlay(alignment: .trailing) { Rectangle().fill(Theme.hairline).frame(width: 1) }
@@ -299,10 +303,10 @@ private struct SidebarItem: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: page.symbol).font(.system(size: 13, weight: selected ? .semibold : .medium))
+                Image(systemName: page.symbol).font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .frame(width: 19)
-                    .foregroundStyle(selected ? page.glow.color : Theme.secondaryText)
-                Text(page.title).font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                    .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
+                Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .lineLimit(1)
                     .foregroundStyle(selected ? Theme.primaryText : Theme.secondaryText)
                 Spacer(minLength: 2)
@@ -313,17 +317,17 @@ private struct SidebarItem: View {
                 }
             }
             .padding(.horizontal, 11)
-            .frame(height: 34)
+            .frame(height: 36)
             .background {
                 if selected {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
                         .fill(Theme.navSelected)
                         .matchedGeometryEffect(id: "selected-navigation", in: namespace)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(page.glow.color).frame(width: 3, height: 17).padding(.leading, 1)
+                            Capsule().fill(Theme.accent).frame(width: 3, height: 18).padding(.leading, 1)
                         }
                 } else if hover {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Color.white.opacity(0.035))
+                    RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceRaised)
                 }
             }
             .contentShape(Capsule())
@@ -334,6 +338,7 @@ private struct SidebarItem: View {
         .animation(Motion.quick, value: busy)
         .help(page.title + "  ⌘" + String(page.shortcut.character))
         .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint("Use its Command keyboard shortcut to open this section")
         .accessibilityValue(busy ? "Scanning" : "")
     }
 }

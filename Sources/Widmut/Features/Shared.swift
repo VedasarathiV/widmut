@@ -423,8 +423,8 @@ struct ScanningBadge: View {
         .font(.system(size: 11.5, weight: .medium))
         .padding(.horizontal, 11)
         .frame(height: 26)
-        .background(Capsule().fill(.black.opacity(0.35)))
-        .overlay(Pill().strokeBorder(.white.opacity(0.12)))
+        .background(Capsule().fill(Theme.surfaceRaised))
+        .overlay(Pill().strokeBorder(Theme.primaryText.opacity(0.12)))
         .accessibilityElement(children: .combine)
     }
 }
@@ -486,7 +486,7 @@ struct ReportRow: View {
             }
             .frame(width: 7, height: 7).alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.system(size: 13)).foregroundStyle(item.kind == .ok ? Theme.secondaryText : .white)
+                Text(item.name).font(.system(size: 13)).foregroundStyle(item.kind == .ok ? Theme.secondaryText : Theme.primaryText)
                 if !cleanDetail.isEmpty {
                     Text(cleanDetail).font(.system(size: 11.5)).foregroundStyle(Theme.tertiaryText).lineLimit(2)
                 }
@@ -500,7 +500,7 @@ struct ReportRow: View {
                 Button("Open Settings") { NSWorkspace.shared.open(Self.fullDiskAccess) }
                     .buttonStyle(.link).font(.system(size: 12, weight: .medium))
                     .help("Privacy & Security → Full Disk Access: turn on Widmut, then scan again")
-            case .skipped: Tag(text: "Skipped", color: .orange)
+            case .skipped: Tag(text: "Skipped", color: Theme.warning)
             case .ok: EmptyView()
             }
         }
@@ -514,8 +514,8 @@ struct ReportRow: View {
         switch item.kind {
         case .action: Theme.accent
         case .info: Glow.blue.color
-        case .skipped: .orange
-        case .ok: .white.opacity(0.25)
+        case .skipped: Theme.warning
+        case .ok: Theme.primaryText.opacity(0.25)
         }
     }
 
@@ -566,7 +566,7 @@ struct EmptyState: View {
             .frame(width: 54, height: 54)
             .shadow(color: glow.color.opacity(0.12), radius: 9)
             .accessibilityHidden(true)
-            Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.90))
+            Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.primaryText.opacity(0.90))
             if !detail.isEmpty {
                 Text(detail).font(.system(size: 12.5)).frame(maxWidth: 440).lineLimit(3)
             }
@@ -588,7 +588,7 @@ struct CheckDot: View {
 
     var body: some View {
         ZStack {
-            Circle().strokeBorder(.white.opacity(on ? 0 : 0.3), lineWidth: 1.5)
+            Circle().strokeBorder(Theme.primaryText.opacity(on ? 0 : 0.3), lineWidth: 1.5)
             Circle().fill(tint).scaleEffect(on ? 1 : 0.4).opacity(on ? 1 : 0)
             Image(systemName: "checkmark").font(.system(size: 9, weight: .heavy)).foregroundStyle(.black)
                 .scaleEffect(on ? 1 : 0.5).opacity(on ? 1 : 0)
@@ -619,7 +619,7 @@ struct SelectTile<Content: View>: View {
             }
             .padding(12)
             .background(RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(selected ? glow.color.opacity(0.22) : .white.opacity(hover ? 0.08 : 0.045)))
+                .fill(selected ? glow.color.opacity(0.22) : Theme.primaryText.opacity(hover ? 0.08 : 0.045)))
             .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
                 .strokeBorder(selected ? glow.color.opacity(0.75) : Theme.hairline))
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
@@ -657,7 +657,7 @@ struct SelectionBar<Actions: View>: View {
         HStack(spacing: 14) {
             Button(action: clear) {
                 Image(systemName: "xmark").font(.system(size: 11, weight: .bold))
-                    .frame(width: 28, height: 28).background(Circle().fill(.white.opacity(0.1)))
+                    .frame(width: 28, height: 28).background(Circle().fill(Theme.primaryText.opacity(0.1)))
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.cancelAction)

@@ -788,7 +788,7 @@ struct PrivacyPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
                     Text(setting.title).font(.system(size: 13, weight: .medium))
-                    if partly { Tag(text: "Partly", color: .orange) }
+                    if partly { Tag(text: "Partly", color: Theme.warning) }
                     if let restart = setting.restart.first, !restart.isEmpty {
                         Tag(text: "Restart \(restart)").help("The setting is read when \(restart) starts")
                     }
@@ -797,7 +797,7 @@ struct PrivacyPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let caveat = setting.caveat {
                     Label(caveat, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11)).foregroundStyle(.orange)
+                        .font(.system(size: 11)).foregroundStyle(Theme.warning)
                 }
             }
                         Spacer(minLength: 8)

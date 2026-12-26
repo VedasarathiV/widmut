@@ -57,8 +57,8 @@ struct OptimizePage: View {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
                         Label("Startup & Background LaunchAgents", systemImage: "bolt.badge.clock")
-                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Glow.sage.color)
-                        Tag(text: "\(agents.count)", color: Glow.sage.color)
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.accent)
+                        Tag(text: "\(agents.count)", color: Theme.accent)
                         Spacer()
                         Button("Refresh") { loadAgents() }.buttonStyle(.pillSecondary)
                     }
@@ -70,7 +70,7 @@ struct OptimizePage: View {
                         LazyVStack(spacing: 6) {
                             ForEach(agents) { item in
                                 HStack(spacing: 10) {
-                                    Image(systemName: "gearshape.2.fill").foregroundStyle(Glow.sage.color)
+                                    Image(systemName: "gearshape.2.fill").foregroundStyle(Theme.accent)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(item.label).font(.system(size: 13, weight: .medium))
                                         Text(item.scope).font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)

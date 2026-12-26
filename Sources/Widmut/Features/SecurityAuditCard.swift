@@ -91,7 +91,7 @@ struct SecurityAuditCard: View {
                     ForEach(store.checks) { item in
                         HStack {
                             Image(systemName: item.healthy ? "checkmark.shield.fill" : "exclamationmark.shield.fill")
-                                .foregroundStyle(item.healthy ? Glow.lime.color : Theme.accent)
+                                .foregroundStyle(item.healthy ? Theme.success : Theme.warning)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(item.title).font(.system(size: 13, weight: .medium))
                                 Text(item.statusText).font(.system(size: 11)).foregroundStyle(Theme.secondaryText)
@@ -99,7 +99,7 @@ struct SecurityAuditCard: View {
                             Spacer()
                         }
                         .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.white.opacity(0.04)))
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Theme.primaryText.opacity(0.04)))
                     }
                 }
             }

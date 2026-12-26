@@ -9,9 +9,13 @@ struct ListeningPort: Identifiable, Hashable, Sendable {
     let port: Int
     let address: String
     let commandPath: String
+    let processIdentity: ProcessIdentity?
 
     var id: String { "\(pid):\(port):\(address)" }
-    var isSystemOwned: Bool { pid < 500 || processName == "launchd" || processName == "ControlCenter" || processName == "rapportd" }
+    var isSystemOwned: Bool {
+        pid < 500 || processName == "launchd" || processName == "ControlCenter" || processName == "rapportd"
+            || processIdentity?.isAppleSystemExecutable == true
+    }
     var isWebPort: Bool { [80, 443, 3000, 3001, 4200, 5000, 5173, 5174, 8000, 8080, 8888].contains(port) }
 }
 
@@ -29,6 +33,7 @@ final class DevHubStore: ObservableObject {
     @Published var ports: [ListeningPort] = []
     @Published var loadingPorts = false
     @Published var portFilter = ""
+    @Published var portsError: String?
 
     @Published var workspaceRoot: URL = {
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -39,6 +44,7 @@ final class DevHubStore: ObservableObject {
     @Published var selectedJunk = Set<URL>()
     @Published var scanningJunk = false
     @Published var statusMessage: String?
+    @Published var statusIsWarning = false
     @Published var error: String?
 
     var onBusyChange: ((Bool) -> Void)?
@@ -55,13 +61,14 @@ final class DevHubStore: ObservableObject {
         junkItems.filter { selectedJunk.contains($0.url) }.reduce(0) { $0 + $1.sizeBytes }
     }
 
-    func refreshPorts() {
+    func refreshPorts(clearError: Bool = true) {
         loadingPorts = true
-        error = nil
+        if clearError { portsError = nil }
         Task.detached(priority: .userInitiated) { [weak self] in
-            let parsed = Self.queryListeningPorts()
+            let inventory = Self.queryListeningPorts()
             await MainActor.run { [weak self] in
-                self?.ports = parsed
+                self?.ports = inventory.ports
+                self?.portsError = inventory.error
                 self?.loadingPorts = false
             }
         }
@@ -71,14 +78,24 @@ final class DevHubStore: ObservableObject {
         error = nil
         let pid = entry.pid
         guard pid > 1 else { return }
+        guard let identity = entry.processIdentity, identity.isCurrent else {
+            portsError = "The process on :\(entry.port) changed since the scan. Refreshing the list; review it again before stopping anything."
+            refreshPorts(clearError: false)
+            return
+        }
         if Darwin.kill(pid, SIGTERM) != 0 {
             let err = errno
             error = "Could not stop \(entry.processName) (PID \(pid)): \(String(cString: strerror(err)))"
             return
         }
-        statusMessage = "Stopped \(entry.processName) on :\(entry.port)"
+        statusIsWarning = false
+        statusMessage = "Sent a normal stop signal to \(entry.processName) on :\(entry.port). Checking whether it exits…"
         Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(350))
+            try? await Task.sleep(for: .milliseconds(500))
+            self.statusMessage = identity.isCurrent
+                ? "Stop signal sent to \(entry.processName), but it is still running. It may be handling active work."
+                : "\(entry.processName) stopped."
+            self.statusIsWarning = identity.isCurrent
             refreshPorts()
         }
     }
@@ -91,11 +108,11 @@ final class DevHubStore: ObservableObject {
         selectedJunk.removeAll()
     }
 
-    func scanProjectJunk() {
+    func scanProjectJunk(preservingActionStatus: Bool = false) {
         scanningJunk = true
         onBusyChange?(true)
         error = nil
-        statusMessage = nil
+        if !preservingActionStatus { statusMessage = nil }
         junkItems = []
         selectedJunk.removeAll()
         let root = workspaceRoot
@@ -107,9 +124,9 @@ final class DevHubStore: ObservableObject {
                 self.junkItems = items
                 self.scanningJunk = false
                 self.onBusyChange?(false)
-                if items.isEmpty {
+                if !preservingActionStatus, items.isEmpty {
                     self.statusMessage = "No build artifacts found under \((root.path as NSString).abbreviatingWithTildeInPath)."
-                } else {
+                } else if !preservingActionStatus {
                     let total = items.reduce(0) { $0 + $1.sizeBytes }
                     self.statusMessage = "Found \(items.count) build folders (\(total.bytesText))."
                 }
@@ -124,35 +141,45 @@ final class DevHubStore: ObservableObject {
             let fm = FileManager.default
             var removed = 0
             var freed: Int64 = 0
+            var failed = 0
             for item in targets {
                 do {
                     try fm.trashItem(at: item.url, resultingItemURL: nil)
                     removed += 1
                     freed += item.sizeBytes
-                } catch {}
+                } catch { failed += 1 }
             }
             let finalRemoved = removed
             let finalFreed = freed
+            let finalFailed = failed
             await MainActor.run { [weak self] in
-                self?.statusMessage = "Moved \(finalRemoved) build folder(s) to Trash (\(finalFreed.bytesText))."
-                self?.scanProjectJunk()
+                self?.statusMessage = "Moved \(finalRemoved) build folder(s) to Trash (\(finalFreed.bytesText) selected size)." + (finalFailed > 0 ? " \(finalFailed) could not be moved and remain for review." : "")
+                self?.statusIsWarning = finalFailed > 0
+                self?.scanProjectJunk(preservingActionStatus: true)
             }
         }
     }
 
     // MARK: - Helpers
 
-    private nonisolated static func queryListeningPorts() -> [ListeningPort] {
+    private nonisolated static func queryListeningPorts() -> ListeningPortInventory {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         p.arguments = ["-iTCP", "-sTCP:LISTEN", "-n", "-P", "-F", "pcn"]
         let out = Pipe()
+        let err = Pipe()
         p.standardOutput = out
-        p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return [] }
+        p.standardError = err
+        do { try p.run() } catch {
+            return ListeningPortInventory(ports: [], error: "Could not start the listening-port scan: \(error.localizedDescription)")
+        }
         let data = out.fileHandleForReading.readDataToEndOfFile()
+        let errorData = err.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        guard let text = String(data: data, encoding: .utf8) else {
+            return ListeningPortInventory(ports: [], error: "The listening-port scan returned data Widmut could not read.")
+        }
+        let diagnostic = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         var results: [ListeningPort] = []
         var seen = Set<String>()
@@ -176,18 +203,27 @@ final class DevHubStore: ObservableObject {
                 let key = "\(currentPID):\(port):\(host)"
                 guard !seen.contains(key) else { continue }
                 seen.insert(key)
+                let identity = ProcessIdentity.capture(pid: currentPID, expectedName: currentCmd)
                 results.append(ListeningPort(
                     pid: currentPID,
                     processName: currentCmd.isEmpty ? "PID \(currentPID)" : currentCmd,
                     port: port,
                     address: host,
-                    commandPath: ""
+                    commandPath: identity?.executablePath ?? "",
+                    processIdentity: identity
                 ))
             default:
                 break
             }
         }
-        return results.sorted { $0.port < $1.port }
+        let scanError: String?
+        if p.terminationStatus == 0 || (p.terminationStatus == 1 && diagnostic.isEmpty) {
+            scanError = nil
+        } else {
+            let detail = diagnostic.isEmpty ? "lsof exited with status \(p.terminationStatus)." : diagnostic
+            scanError = "Listening-port scan may be incomplete: \(detail)"
+        }
+        return ListeningPortInventory(ports: results.sorted { $0.port < $1.port }, error: scanError)
     }
 
     private nonisolated static func findProjectJunk(in root: URL) -> [ProjectJunkItem] {
@@ -264,6 +300,7 @@ final class DevHubStore: ObservableObject {
 struct DevHubPage: View {
     @ObservedObject var store: DevHubStore
     @ViewState private var confirmJunkTrash: ConfirmAction?
+    @ViewState private var confirmStopPort: ConfirmAction?
 
     var body: some View {
         let maxJunkSize = max(1, store.junkItems.first?.sizeBytes ?? 1)
@@ -288,14 +325,15 @@ struct DevHubPage: View {
                     }
 
                     if let msg = store.statusMessage {
-                        Tag(text: msg, color: Glow.lime.color)
+                        Tag(text: msg, color: store.statusIsWarning ? Theme.warning : Theme.success)
                     }
-                    if let err = store.error {
+                    if let err = store.portsError {
                         Tag(text: err, color: Theme.danger)
                     }
 
                     if store.filteredPorts.isEmpty {
-                        Label(store.loadingPorts ? "Scanning active TCP listeners…" : "No matching listening ports.", systemImage: "checkmark.circle")
+                        let emptyTitle = store.loadingPorts ? "Scanning active TCP listeners…" : (store.portsError == nil ? "No matching listening ports." : "Could not verify listening ports.")
+                        Label(emptyTitle, systemImage: store.loadingPorts ? "arrow.triangle.2.circlepath" : (store.portsError == nil ? "checkmark.circle" : "exclamationmark.triangle"))
                             .font(.system(size: 13)).foregroundStyle(Theme.secondaryText)
                             .padding(.vertical, 6)
                     } else {
@@ -313,18 +351,40 @@ struct DevHubPage: View {
                                     Text("PID \(entry.pid)")
                                         .font(.system(size: 11.5, design: .monospaced))
                                         .foregroundStyle(Theme.secondaryText)
+                                    Text(entry.address)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundStyle(Theme.tertiaryText)
+                                        .lineLimit(1)
+                                        .help("Listening address: \(entry.address) · TCP port \(entry.port)")
                                     Spacer()
-                                    if entry.isWebPort, let url = URL(string: "http://localhost:\(entry.port)") {
+                                    if entry.isWebPort, !entry.isSystemOwned,
+                                       let url = URL(string: "\(entry.port == 443 ? "https" : "http")://localhost:\(entry.port)") {
                                         Button {
                                             NSWorkspace.shared.open(url)
                                         } label: {
                                             Image(systemName: "safari")
                                         }
                                         .buttonStyle(.pillSecondary)
-                                        .help("Open http://localhost:\(entry.port)")
+                                        .help("Open \(entry.port == 443 ? "https" : "http")://localhost:\(entry.port)")
                                     }
-                                    Button("Kill") { store.killPort(entry) }
+                                    if entry.isSystemOwned {
+                                        Text("System service")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Theme.tertiaryText)
+                                    } else if entry.processIdentity != nil {
+                                        Button("Stop") {
+                                            confirmStopPort = ConfirmAction(
+                                                title: "Stop \(entry.processName)?",
+                                                message: "This sends a normal quit signal to PID \(entry.pid), which is listening on \(entry.address):\(entry.port). Any work handled by this process may be interrupted.",
+                                                button: "Stop Process"
+                                            ) { store.killPort(entry) }
+                                        }
                                         .buttonStyle(.pillDanger)
+                                    } else {
+                                        Text("Process changed")
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Theme.secondaryText)
+                                    }
                                 }
                                 .padding(.vertical, 4)
                                 Divider().overlay(Theme.hairline)
@@ -407,7 +467,7 @@ struct DevHubPage: View {
                 Button("Move to Trash") {
                     confirmJunkTrash = ConfirmAction(
                         title: "Move \(store.selectedJunk.count) build folders to Trash?",
-                        message: "Reclaims \(store.selectedJunkBytes.bytesText). You can restore them from Trash or regenerate via npm/cargo/uv.",
+                        message: "Moves these folders to Trash. Their combined size is about \(store.selectedJunkBytes.bytesText); actual free space may differ until Trash is emptied. You can restore them from Trash or regenerate them with their build tools.",
                         button: "Move to Trash"
                     ) {
                         store.trashSelectedJunk()
@@ -421,6 +481,7 @@ struct DevHubPage: View {
             .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
         }
         .confirmation($confirmJunkTrash)
+        .confirmation($confirmStopPort)
     }
 
     private func pickWorkspace() {

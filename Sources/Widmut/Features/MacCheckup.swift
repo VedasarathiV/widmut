@@ -17,29 +17,38 @@ struct MacFinding: Identifiable, Equatable {
     var tint: Color {
         switch severity {
         case .urgent: Theme.danger
-        case .attention: .orange
+        case .attention: Theme.warning
         case .info: Glow.blue.color
         }
     }
 }
 
 enum MacDiagnostics {
-    static func findings(status: SystemStatus?, pressure: MemoryPressure?, cpuHighFor: TimeInterval) -> [MacFinding] {
+    static func findings(status: SystemStatus?, pressure: MemoryPressure?, cpuHighFor: TimeInterval,
+                         diskMetrics: AccurateDiskMetrics? = nil) -> [MacFinding] {
         guard let status else { return [] }
         var findings: [MacFinding] = []
 
         if let disk = status.rootDisk, disk.total > 0 {
-            let free = max(0, disk.total - disk.used)
+            let physicalFree = diskMetrics.flatMap { $0.isAvailable ? $0.physicalFreeBytes : nil }
+            let free = physicalFree ?? max(0, disk.total - disk.used - max(0, disk.purgeable ?? 0))
             let freePercent = Double(free) / Double(disk.total)
+            let amount = physicalFree == nil ? "About \(free.bytesText) is available" : "Physical free space is \(free.bytesText)"
+            let purgeable: String
+            if let diskMetrics, diskMetrics.isAvailable, diskMetrics.purgeableBytes > 0 {
+                purgeable = "; \(diskMetrics.purgeableBytes.bytesText) may be reclaimed by macOS"
+            } else {
+                purgeable = ""
+            }
             if freePercent <= 0.10 {
                 findings.append(.init(id: "storage-low", severity: .urgent, icon: "externaldrive.badge.exclamationmark",
                                       title: "Storage is nearly full",
-                                      detail: "About \(free.bytesText) is available. Review the largest folders and cleanup preview before removing anything.",
+                                      detail: "\(amount)\(purgeable). Review the largest folders and cleanup preview before removing anything.",
                                       action: "See space options", destination: .recovery))
             } else if freePercent <= 0.20 {
                 findings.append(.init(id: "storage-tight", severity: .attention, icon: "externaldrive",
                                       title: "Storage is getting tight",
-                                      detail: "About \(free.bytesText) is available. A folder scan can show where that space is going.",
+                                      detail: "\(amount)\(purgeable). A folder scan can show where that space is going.",
                                       action: "Make a space plan", destination: .recovery))
             }
         }
@@ -78,14 +87,15 @@ struct MacCheckupCard: View {
     @ObservedObject var monitor: StatusMonitor
     @EnvironmentObject private var model: AppModel
     @ViewState private var explanation: String?
+    @ViewState private var explainedFindings: [MacFinding]?
     @ViewState private var explaining = false
     @ViewState private var explanationUnavailable = false
+    @ViewState private var explanationRequestID = UUID()
 
     private var findings: [MacFinding] {
-        MacDiagnostics.findings(status: monitor.status, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor)
+        MacDiagnostics.findings(status: monitor.status, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor,
+                                diskMetrics: AccurateDiskMetrics.current())
     }
-
-    private var issueKey: String { findings.map(\.id).joined(separator: ",") }
 
     var body: some View {
         GlowCard(glow: findings.contains(where: { $0.severity == .urgent }) ? .ember : .violet, style: .plain, padding: 20) {
@@ -96,20 +106,42 @@ struct MacCheckupCard: View {
                     Spacer()
                     if monitor.status == nil {
                         Tag(text: "Checking", color: Theme.tertiaryText)
+                    } else if findings.isEmpty && availableReadings.isEmpty {
+                        Tag(text: "Unavailable", color: Theme.tertiaryText)
                     } else if findings.isEmpty {
                         Tag(text: "No active warnings", color: Theme.accent)
                     } else {
                         Tag(text: "\(findings.count) item\(findings.count == 1 ? "" : "s") to review",
-                            color: findings.contains(where: { $0.severity == .urgent }) ? Theme.danger : .orange)
+                            color: findings.contains(where: { $0.severity == .urgent }) ? Theme.danger : Theme.warning)
+                    }
+                    if !findings.isEmpty {
+                        if explaining {
+                            Tag(text: "Preparing explanation", color: Theme.tertiaryText)
+                        } else if explanationUnavailable {
+                            Tag(text: "Apple model unavailable", color: Theme.tertiaryText)
+                        } else {
+                            Button(explanation != nil && explainedFindings == findings ? "Explain again" : "Explain") {
+                                Task { await explainFindings(for: findings) }
+                            }
+                            .buttonStyle(.pillSecondary)
+                            .disabled(AppModel.reviewMode)
+                        }
                     }
                 }
 
                 if monitor.status == nil {
                     Text("Widmut is reading disk space, CPU, memory pressure, and temperature. This quick check doesn’t scan or change files.")
                         .caption().fixedSize(horizontal: false, vertical: true)
+                } else if findings.isEmpty && availableReadings.isEmpty {
+                    Text("macOS did not provide disk, CPU, memory-pressure, or temperature readings. Widmut can’t assess this Mac until a reading is available.")
+                        .caption().fixedSize(horizontal: false, vertical: true)
                 } else if findings.isEmpty {
                     Text("No ongoing storage, CPU, memory, or temperature warning is visible right now. Widmut keeps checking while this window or the menu bar monitor is open.")
                         .caption().fixedSize(horizontal: false, vertical: true)
+                    if !missingReadings.isEmpty {
+                        Text("Not reported: \(missingReadings.joined(separator: ", ")).")
+                            .font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)
+                    }
                 } else {
                     VStack(spacing: 9) {
                         ForEach(findings) { finding in findingRow(finding) }
@@ -117,11 +149,11 @@ struct MacCheckupCard: View {
                     if explaining {
                         HStack(spacing: 7) {
                             PulseDot(color: Glow.violet.color)
-                            Text("Writing a short on-device explanation…").caption()
+                            Text("Apple Intelligence is preparing an explanation…").caption()
                         }
-                    } else if let explanation {
+                    } else if let explanation, explainedFindings == findings {
                         VStack(alignment: .leading, spacing: 3) {
-                            Label("Widmut’s explanation", systemImage: "sparkles")
+                            Label("On-device explanation", systemImage: "sparkles")
                                 .font(.system(size: 11, weight: .semibold)).foregroundStyle(Glow.violet.color)
                             Text(explanation).font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
                                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
@@ -137,7 +169,26 @@ struct MacCheckupCard: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .task(id: issueKey) { await explainFindings() }
+    }
+
+    private var availableReadings: [String] {
+        let status = monitor.status
+        return [
+            status?.rootDisk == nil ? nil : "storage",
+            status?.cpu == nil ? nil : "CPU",
+            status?.memory == nil && monitor.pressure == nil ? nil : "memory",
+            status?.thermal?.cpu_temp == nil ? nil : "temperature"
+        ].compactMap { $0 }
+    }
+
+    private var missingReadings: [String] {
+        let status = monitor.status
+        return [
+            status?.rootDisk == nil ? "storage" : nil,
+            status?.cpu == nil ? "CPU" : nil,
+            status?.memory == nil && monitor.pressure == nil ? "memory" : nil,
+            status?.thermal?.cpu_temp == nil ? "temperature" : nil
+        ].compactMap { $0 }
     }
 
     @ViewBuilder private func findingRow(_ finding: MacFinding) -> some View {
@@ -159,20 +210,27 @@ struct MacCheckupCard: View {
             .buttonStyle(.pillSecondary)
         }
         .padding(11)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.white.opacity(0.035)))
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.primaryText.opacity(0.035)))
         .accessibilityElement(children: .contain)
     }
 
-    private func explainFindings() async {
+    private func explainFindings(for snapshot: [MacFinding]) async {
+        let requestID = UUID()
+        explanationRequestID = requestID
+        explaining = false
         guard !AppModel.reviewMode else { return }
-        guard !findings.isEmpty else {
+        guard !snapshot.isEmpty else {
             explanation = nil
+            explainedFindings = nil
             explanationUnavailable = false
             return
         }
+        explanation = nil
+        explainedFindings = nil
+        explanationUnavailable = false
         #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
-            await explainWithAppleModel()
+            await explainWithAppleModel(snapshot, requestID: requestID)
             return
         }
         #endif
@@ -182,27 +240,35 @@ struct MacCheckupCard: View {
 
     #if canImport(FoundationModels)
     @available(macOS 26.0, *)
-    private func explainWithAppleModel() async {
+    private func explainWithAppleModel(_ snapshot: [MacFinding], requestID: UUID) async {
         guard SystemLanguageModel.default.isAvailable else {
             explanation = nil
             explanationUnavailable = true
             return
         }
+        explanation = nil
         explaining = true
         explanationUnavailable = false
-        defer { explaining = false }
-        let facts = findings.map { "- \($0.title): \($0.detail) Next step: \($0.action)." }.joined(separator: "\n")
+        defer {
+            if explanationRequestID == requestID { explaining = false }
+        }
+        let facts = snapshot.map { "- \($0.title): \($0.detail) Next step: \($0.action)." }.joined(separator: "\n")
         let session = LanguageModelSession(instructions: """
         You explain measured Mac health findings in plain, calm English. Use only the supplied findings.
-        In at most two short sentences, explain what the person should understand. Do not invent causes,
-        promise speed or storage gains, or tell the person to delete, quit, or change anything beyond the
-        listed next steps. If a cause is unknown, say it is unknown.
+        In at most two short sentences, explain what the person should understand. Do not repeat, calculate,
+        round, or reformat any numeric measurements; the live measured findings are displayed above and may
+        update independently. Do not invent causes, promise speed or storage gains, or tell the person to
+        delete, quit, or change anything beyond the listed next steps. If a cause is unknown, say it is unknown.
         """)
         do {
             let response = try await session.respond(to: "Explain these measured findings briefly:\n\(facts)")
+            guard !Task.isCancelled, explanationRequestID == requestID, snapshot == findings else { return }
             explanation = response.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            explainedFindings = snapshot
         } catch {
+            guard !Task.isCancelled, explanationRequestID == requestID, snapshot == findings else { return }
             explanation = "The on-device explanation couldn’t finish. The measured findings above are still available."
+            explainedFindings = snapshot
         }
     }
     #endif

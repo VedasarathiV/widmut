@@ -112,7 +112,7 @@ struct RunSheet: View {
                         SecureField("Password", text: $password)
                             .textFieldStyle(.plain)
                             .padding(.horizontal, 14).frame(height: 36)
-                            .background(Capsule().fill(.black.opacity(0.45)))
+                            .background(Capsule().fill(Theme.surfaceRaised))
                             .focused($passwordFocused)
                             .onSubmit(sendPassword)
                         Button("Continue", action: sendPassword).buttonStyle(.pill)
@@ -529,7 +529,7 @@ private struct StepRow: View {
             .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(step.name).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                    .foregroundStyle(review ? Theme.secondaryText : upcoming && !current ? Theme.tertiaryText : .white)
+                    .foregroundStyle(review ? Theme.secondaryText : upcoming && !current ? Theme.tertiaryText : Theme.primaryText)
                     .shimmer(current)
                 if !detail.isEmpty { Text(detail).caption().lineLimit(1) }
             }
@@ -562,7 +562,7 @@ private struct LogLine: View {
             Text(icon).foregroundStyle(iconColor).frame(width: 12)
             Text(body(of: text))
                 .font(.system(size: 12.5, design: .monospaced))
-                .foregroundStyle(text.hasPrefix("➤") ? .white : Theme.secondaryText)
+                .foregroundStyle(text.hasPrefix("➤") ? Theme.primaryText : Theme.secondaryText)
                 .fontWeight(text.hasPrefix("➤") ? .semibold : .regular)
                 .lineLimit(2)
                 .textSelection(.enabled)
@@ -578,7 +578,7 @@ private struct LogLine: View {
         switch text.first {
         case "✓": Theme.accent
         case "✗": Theme.danger
-        case "→": .white.opacity(0.7)
+        case "→": Theme.primaryText.opacity(0.7)
         default: Theme.tertiaryText
         }
     }
@@ -597,9 +597,9 @@ struct Orb: View {
     var body: some View {
         ZStack {
             Circle().fill(color.opacity(0.35)).blur(radius: 12).scaleEffect(pulse ? 1.15 : 0.85)
-            Circle().fill(RadialGradient(colors: [.white.opacity(0.9), color, color.opacity(0.3)],
+            Circle().fill(RadialGradient(colors: [Theme.primaryText.opacity(0.9), color, color.opacity(0.3)],
                                          center: .init(x: 0.35, y: 0.3), startRadius: 1, endRadius: 30))
-                .overlay(Circle().strokeBorder(.white.opacity(0.4)))
+                .overlay(Circle().strokeBorder(Theme.primaryText.opacity(0.4)))
             if state == .done { Image(systemName: "checkmark").font(.system(size: 18, weight: .bold)).foregroundStyle(.black) }
             if state == .partial { Image(systemName: "exclamationmark").font(.system(size: 18, weight: .bold)).foregroundStyle(.black) }
             if state == .failed { Image(systemName: "exclamationmark").font(.system(size: 18, weight: .bold)).foregroundStyle(.black) }

@@ -244,7 +244,7 @@ struct HomebrewPackagesView: View {
     private var packageSkeleton: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 225), spacing: 14)], spacing: 12) {
             ForEach(0..<12, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.white.opacity(0.045))
+                RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.primaryText.opacity(0.045))
                     .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.hairline))
                     .frame(height: 72).shimmer()
             }

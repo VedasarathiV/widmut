@@ -197,7 +197,7 @@ struct UninstallPage: View {
     private var skeleton: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 14)], spacing: 14) {
             ForEach(0..<12, id: \.self) { _ in
-                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(.white.opacity(0.045))
+                RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Theme.primaryText.opacity(0.045))
                     .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.hairline))
                     .frame(height: 64)
                     .shimmer()
@@ -281,8 +281,8 @@ struct SearchField: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 38)
-        .background(Capsule().fill(Color.white.opacity(0.07)))
-        .overlay(Pill().strokeBorder(focused.wrappedValue ? Color.white.opacity(0.3) : Theme.hairline))
+        .background(Capsule().fill(Theme.primaryText.opacity(0.07)))
+        .overlay(Pill().strokeBorder(focused.wrappedValue ? Theme.primaryText.opacity(0.3) : Theme.hairline))
         .help("Search (⌘F)")
     }
 }

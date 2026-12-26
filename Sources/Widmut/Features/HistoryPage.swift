@@ -90,8 +90,8 @@ struct HistoryPage: View {
     private func dockerRemovalRow(_ record: DockerImageRemovalHistoryRecord, last: Bool) -> some View {
         HStack(alignment: .top, spacing: 16) {
             VStack(spacing: 0) {
-                Circle().fill(record.succeeded ? Glow.lime.color : Theme.danger).frame(width: 10, height: 10).padding(.top, 24)
-                    .shadow(color: (record.succeeded ? Glow.lime.color : Theme.danger).opacity(0.65), radius: 6)
+                Circle().fill(record.succeeded ? Theme.success : Theme.danger).frame(width: 10, height: 10).padding(.top, 24)
+                    .shadow(color: (record.succeeded ? Theme.success : Theme.danger).opacity(0.65), radius: 6)
                 if !last { Rectangle().fill(Theme.hairline).frame(width: 1) }
             }
             .frame(width: 10)
@@ -107,7 +107,7 @@ struct HistoryPage: View {
                         }
                         Spacer()
                         Tag(text: record.succeeded ? "Removed" : "Not removed",
-                            color: record.succeeded ? Glow.lime.color : Theme.danger)
+                            color: record.succeeded ? Theme.success : Theme.danger)
                     }
                     Text(record.message).font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -116,7 +116,7 @@ struct HistoryPage: View {
                             Text("Observed Mac free space \(before.bytesText) → \(after.bytesText)")
                             if let delta = record.freeSpaceDelta {
                                 Text(delta >= 0 ? "+\(delta.bytesText)" : "−\((-delta).bytesText)")
-                                    .foregroundStyle(delta > 0 ? Glow.lime.color : Theme.secondaryText)
+                                    .foregroundStyle(delta > 0 ? Theme.success : Theme.secondaryText)
                             }
                         }
                         .font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.secondaryText).monospacedDigit()
@@ -146,7 +146,7 @@ struct HistoryPage: View {
                         }
                         Spacer()
                         if !record.removed.isEmpty { Tag(text: "\(record.removed.count) folders removed", color: Theme.accent) }
-                        if !record.skipped.isEmpty { Tag(text: "\(record.skipped.count) skipped", color: .orange) }
+                        if !record.skipped.isEmpty { Tag(text: "\(record.skipped.count) skipped", color: Theme.warning) }
                         if !record.failed.isEmpty { Tag(text: "\(record.failed.count) failed", color: Theme.danger) }
                     }
                     Text(record.message).font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
@@ -180,14 +180,14 @@ struct HistoryPage: View {
                         HStack(spacing: 8) {
                             Text(s.title).cardTitle()
                             if s.isPreview { Tag(text: "Preview") }
-                            if s.looksInterrupted { Tag(text: "Interrupted", color: .orange) }
+                            if s.looksInterrupted { Tag(text: "Interrupted", color: Theme.warning) }
                         }
                         Text(s.when).caption()
                         if let a = s.actions {
                             HStack(spacing: 6) {
                                 if let n = a.removed, n > 0 { Tag(text: "\(n) removed", color: Theme.accent) }
                                 if let n = a.trashed, n > 0 { Tag(text: "\(n) to Trash") }
-                                if let n = a.skipped, n > 0, !s.isPreview { Tag(text: "\(n) skipped", color: .orange) }
+                                if let n = a.skipped, n > 0, !s.isPreview { Tag(text: "\(n) skipped", color: Theme.warning) }
                                 if let n = a.failed, n > 0 { Tag(text: "\(n) failed", color: Theme.danger) }
                                 if let n = a.rebuilt, n > 0 { Tag(text: "\(n) rebuilt", color: Glow.blue.color) }
                             }

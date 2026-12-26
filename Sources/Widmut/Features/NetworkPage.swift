@@ -3,10 +3,10 @@ import Foundation
 import SwiftUI
 
 struct NetworkSnapshot: Sendable {
-    let activeService: String
-    let interfaceName: String
-    let localIP: String
-    let dnsServers: [String]
+    let activeService: String?
+    let interfaceName: String?
+    let localIP: String?
+    let dnsServers: [String]?
 }
 
 enum DNSPreset: String, CaseIterable, Identifiable {
@@ -27,12 +27,27 @@ enum DNSPreset: String, CaseIterable, Identifiable {
     }
 }
 
+enum NetworkNoticeState {
+    case neutral, working, success, warning, failure
+
+    var color: Color {
+        switch self {
+        case .neutral: Theme.secondaryText
+        case .working: Theme.accent
+        case .success: Theme.success
+        case .warning: Theme.warning
+        case .failure: Theme.danger
+        }
+    }
+}
+
 @MainActor
 final class NetworkStore: ObservableObject {
     @Published var snapshot: NetworkSnapshot?
     @Published var publicIP: String?
     @Published var loading = false
     @Published var statusNote: String?
+    @Published var statusState: NetworkNoticeState = .neutral
 
     func refresh() {
         loading = true
@@ -49,10 +64,12 @@ final class NetworkStore: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         statusNote = "Copied \(label): \(text)"
+        statusState = .success
     }
 
     func fetchPublicIP() {
         statusNote = "Checking public IP…"
+        statusState = .working
         Task.detached(priority: .utility) { [weak self] in
             guard let url = URL(string: "https://api.ipify.org") else { return }
             var req = URLRequest(url: url, timeoutInterval: 5)
@@ -62,19 +79,31 @@ final class NetworkStore: ObservableObject {
             await MainActor.run { [weak self] in
                 self?.publicIP = str ?? "Unavailable"
                 self?.statusNote = str != nil ? "Public IP updated." : "Could not reach api.ipify.org."
+                self?.statusState = str != nil ? .success : .warning
             }
         }
     }
 
     func flushDNS() {
+        statusNote = "Flushing local DNS cache…"
+        statusState = .working
         Task.detached(priority: .userInitiated) { [weak self] in
             let p = Process()
             p.executableURL = URL(fileURLWithPath: "/usr/bin/dscacheutil")
             p.arguments = ["-flushcache"]
-            try? p.run()
-            p.waitUntilExit()
+            let success: Bool
+            do {
+                try p.run()
+                p.waitUntilExit()
+                success = p.terminationReason == .exit && p.terminationStatus == 0
+            } catch {
+                success = false
+            }
             await MainActor.run { [weak self] in
-                self?.statusNote = "Flushed local DNS cache."
+                self?.statusNote = success
+                    ? "Local DNS cache flush completed."
+                    : "Local DNS cache flush failed. macOS did not confirm the operation."
+                self?.statusState = success ? .success : .failure
             }
         }
     }
@@ -82,25 +111,22 @@ final class NetworkStore: ObservableObject {
     func applyDNS(_ preset: DNSPreset) {
         guard let service = snapshot?.activeService, !service.isEmpty else {
             statusNote = "No active network service detected."
+            statusState = .failure
             return
         }
         statusNote = "Applying \(preset.rawValue)…"
+        statusState = .working
         Task.detached(priority: .userInitiated) { [weak self] in
             let okDirect = Self.runNetworkSetup(service: service, servers: preset.servers)
             let ok = okDirect || Self.runNetworkSetupAdmin(service: service, servers: preset.servers)
-            if ok {
-                let flush = Process()
-                flush.executableURL = URL(fileURLWithPath: "/usr/bin/dscacheutil")
-                flush.arguments = ["-flushcache"]
-                try? flush.run()
-                flush.waitUntilExit()
-            }
             await MainActor.run { [weak self] in
                 if ok {
-                    self?.statusNote = "DNS updated to \(preset.rawValue) on \(service)."
+                    self?.statusNote = "macOS accepted the DNS change to \(preset.rawValue) on \(service)."
+                    self?.statusState = .success
                     self?.refresh()
                 } else {
                     self?.statusNote = "DNS change cancelled or not permitted."
+                    self?.statusState = .warning
                 }
             }
         }
@@ -134,27 +160,49 @@ final class NetworkStore: ObservableObject {
     }
 
     private nonisolated static func readNetworkSnapshot() -> NetworkSnapshot {
-        let ifName = runCmd("/sbin/route", ["-n", "get", "default"])
+        let routeText = runCmd("/sbin/route", ["-n", "get", "default"])
+        let ifName = routeText
             .split(separator: "\n")
             .first(where: { $0.contains("interface:") })?
             .split(separator: ":").last?
-            .trimmingCharacters(in: .whitespaces) ?? "en0"
+            .trimmingCharacters(in: .whitespaces)
 
-        let ip = runCmd("/usr/sbin/ipconfig", ["getifaddr", ifName]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let servicesRaw = runCmd("/usr/sbin/networksetup", ["-listallnetworkservices"])
-        let services = servicesRaw.split(separator: "\n").dropFirst().map(String.init)
-        let activeService = services.first(where: { $0.contains("Wi-Fi") }) ?? services.first ?? "Wi-Fi"
+        let ip = ifName.flatMap { name -> String? in
+            let value = runCmd("/usr/sbin/ipconfig", ["getifaddr", name]).trimmingCharacters(in: .whitespacesAndNewlines)
+            return value.isEmpty ? nil : value
+        }
+        let activeService = ifName.flatMap { serviceName(for: $0) }
 
-        let dnsRaw = runCmd("/usr/sbin/networksetup", ["-getdnsservers", activeService])
-        let dns = dnsRaw.split(separator: "\n").map(String.init)
-            .filter { !$0.contains("aren't any DNS Servers") }
+        let dns: [String]? = activeService.map { service in
+            let dnsRaw = runCmd("/usr/sbin/networksetup", ["-getdnsservers", service])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if dnsRaw.contains("aren't any DNS Servers") { return ["DHCP Default"] }
+            let servers = dnsRaw.split(separator: "\n").map(String.init)
+                .filter { !$0.isEmpty && !$0.localizedCaseInsensitiveContains("error") }
+            return servers.isEmpty ? nil : servers
+        } ?? nil
 
         return NetworkSnapshot(
             activeService: activeService,
             interfaceName: ifName,
-            localIP: ip.isEmpty ? "Not connected" : ip,
-            dnsServers: dns.isEmpty ? ["DHCP Default"] : dns
+            localIP: ip,
+            dnsServers: dns
         )
+    }
+
+    private nonisolated static func serviceName(for interface: String) -> String? {
+        let output = runCmd("/usr/sbin/networksetup", ["-listnetworkserviceorder"])
+        var currentService: String?
+        for line in output.split(separator: "\n").map(String.init) {
+            if line.hasPrefix("(") {
+                guard let close = line.firstIndex(of: ")") else { currentService = nil; continue }
+                let name = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
+                currentService = name.hasPrefix("*") ? nil : name
+            } else if line.contains("Device: \(interface)") {
+                return currentService
+            }
+        }
+        return nil
     }
 
     private nonisolated static func runCmd(_ path: String, _ args: [String]) -> String {
@@ -174,6 +222,7 @@ final class NetworkStore: ObservableObject {
 struct NetworkPage: View {
     @ObservedObject var store: NetworkStore
     @ObservedObject var monitor: StatusMonitor
+    @ViewState private var confirmDNSChange: ConfirmAction?
 
     var body: some View {
         let interfaces = monitor.status?.network ?? []
@@ -185,16 +234,22 @@ struct NetworkPage: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Label("Live Download", systemImage: "arrow.down.circle.fill")
-                                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Glow.lime.color)
+                                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
                             Spacer()
-                            if let snap = store.snapshot {
-                                Tag(text: "\(snap.activeService) · \(snap.interfaceName)", color: Glow.blue.color)
+                            if let snap = store.snapshot, let service = snap.activeService, let interface = snap.interfaceName {
+                                Tag(text: "\(service) · \(interface)", color: Theme.accent)
                             }
                         }
-                        let rx = interfaces.compactMap(\.rx_rate_mbs).reduce(0, +)
-                        MetricValue(value: String(format: "%.2f", rx), unit: "MB/s", dot: 5, live: true)
-                        BarSpark(values: monitor.rxHistory, color: Glow.lime.color, maxBarWidth: 6)
-                            .frame(height: 28)
+                        if !interfaces.isEmpty {
+                            let rx = interfaces.compactMap(\.rx_rate_mbs).reduce(0, +)
+                            MetricValue(value: String(format: "%.2f", rx), unit: "MB/s", dot: 5, live: true)
+                            BarSpark(values: monitor.rxHistory, color: Theme.accent, maxBarWidth: 6)
+                                .frame(height: 28)
+                        } else {
+                            Text("Network throughput is unavailable right now.")
+                                .font(.system(size: 13)).foregroundStyle(Theme.secondaryText)
+                                .padding(.vertical, 8)
+                        }
                     }
                 }
 
@@ -204,15 +259,18 @@ struct NetworkPage: View {
                             Label("IP Addresses", systemImage: "globe")
                                 .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
                             Spacer()
+                            Button(store.loading ? "Updating…" : "Refresh") { store.refresh() }
+                                .buttonStyle(.pillSecondary)
+                                .disabled(store.loading)
                             Button("Public IP") { store.fetchPublicIP() }.buttonStyle(.pillSecondary)
                         }
                         if let snap = store.snapshot {
                             HStack {
-                                Text("Local: \(snap.localIP)").font(.system(size: 13, design: .monospaced))
+                                Text("Local: \(snap.localIP ?? "No IPv4 address")").font(.system(size: 13, design: .monospaced))
                                 Spacer()
-                                Button { store.copy(snap.localIP, label: "Local IP") } label: {
+                                Button { if let ip = snap.localIP { store.copy(ip, label: "Local IP") } } label: {
                                     Image(systemName: "doc.on.doc")
-                                }.buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+                                }.buttonStyle(.plain).foregroundStyle(Theme.secondaryText).disabled(snap.localIP == nil)
                             }
                         }
                         if let pub = store.publicIP {
@@ -233,9 +291,11 @@ struct NetworkPage: View {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack {
                         Label("DNS Switcher", systemImage: "server.rack")
-                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Glow.sage.color)
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.accent)
                         if let dns = store.snapshot?.dnsServers {
-                            Tag(text: dns.joined(separator: ", "), color: Glow.sage.color)
+                            Tag(text: dns.joined(separator: ", "), color: Theme.accent)
+                        } else {
+                            Tag(text: "DNS details unavailable", color: Theme.secondaryText)
                         }
                         Spacer()
                         Button("Flush DNS Cache") { store.flushDNS() }.buttonStyle(.pill)
@@ -243,12 +303,24 @@ struct NetworkPage: View {
 
                     HStack(spacing: 10) {
                         ForEach(DNSPreset.allCases) { preset in
-                            Button(preset.rawValue) { store.applyDNS(preset) }.buttonStyle(.pillSecondary)
+                            Button(preset.rawValue) {
+                                let service = store.snapshot?.activeService ?? "the active network service"
+                                let detail = preset == .dhcp
+                                    ? "Restore automatic DNS provided by the network."
+                                    : "Replace the current DNS servers with \(preset.servers.joined(separator: ", "))."
+                                confirmDNSChange = ConfirmAction(
+                                    title: "Change DNS settings?",
+                                    message: "\(detail) This affects apps using \(service) and may briefly change how domain names resolve.",
+                                    button: "Change DNS"
+                                ) { store.applyDNS(preset) }
+                            }
+                            .buttonStyle(.pillSecondary)
+                            .disabled(store.snapshot?.activeService == nil || store.loading)
                         }
                     }
 
                     if let note = store.statusNote {
-                        Tag(text: note, color: Glow.sage.color)
+                        Tag(text: note, color: store.statusState.color)
                     }
                 }
             }
@@ -260,5 +332,14 @@ struct NetworkPage: View {
         .onDisappear {
             monitor.release("network")
         }
+        .task {
+            if store.snapshot == nil { store.refresh() }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                store.refresh()
+            }
+        }
+        .confirmation($confirmDNSChange)
     }
 }

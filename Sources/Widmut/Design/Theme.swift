@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// One restrained brand color for navigation and feature accents.
@@ -8,19 +9,54 @@ enum Glow: CaseIterable {
 }
 
 enum Theme {
-    static let background = Color(red: 0.055, green: 0.063, blue: 0.075)
-    static let sidebar = Color(red: 0.070, green: 0.078, blue: 0.091)
-    static let surface = Color(red: 0.105, green: 0.118, blue: 0.137)
-    static let surfaceRaised = Color(red: 0.135, green: 0.149, blue: 0.169)
-    static let navSelected = Color(red: 0.165, green: 0.174, blue: 0.193)
-    static let hairline = Color.white.opacity(0.075)
-    static let primaryText = Color(red: 0.96, green: 0.97, blue: 0.98)
-    static let secondaryText = Color(red: 0.70, green: 0.73, blue: 0.77)
-    static let tertiaryText = Color(red: 0.47, green: 0.51, blue: 0.56)
-    /// Widmut's primary brand accent (matching original alien logo #FA9322)
-    static let accent = Color(red: 0.98, green: 0.58, blue: 0.13)
-    static let danger = Color(red: 0.95, green: 0.30, blue: 0.35)
-    static let radius: CGFloat = 18
+    static let background = adaptive(light: 0xF4F5F7, dark: 0x111317)
+    static let sidebar = adaptive(light: 0xFAFAFB, dark: 0x15171B)
+    static let surface = adaptive(light: 0xFFFFFF, dark: 0x1B1E23)
+    static let surfaceRaised = adaptive(light: 0xF2F3F5, dark: 0x24272D)
+    static let navSelected = adaptive(light: 0xE9EBEF, dark: 0x2B2F36)
+    static let hairline = adaptive(light: 0x000000, dark: 0xFFFFFF).opacity(0.09)
+    static let primaryText = adaptive(light: 0x17191D, dark: 0xF4F5F7)
+    static let secondaryText = adaptive(light: 0x555B64, dark: 0xB3B8C0)
+    static let tertiaryText = adaptive(light: 0x666D77, dark: 0x858C96)
+    static let onAccent = adaptive(light: 0xFFFFFF, dark: 0x1F1609)
+    /// One orange accent with a darker light-appearance variant for readable labels.
+    static let accent = adaptive(light: 0xA94E00, dark: 0xFA9322)
+    static let danger = adaptive(light: 0xB32632, dark: 0xD83E4B)
+    static let success = adaptive(light: 0x167A47, dark: 0x4FCC8B)
+    static let warning = adaptive(light: 0x865000, dark: 0xE5A447)
+    static let radius: CGFloat = 14
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        func color(_ value: UInt32) -> NSColor {
+            NSColor(
+                calibratedRed: CGFloat((value >> 16) & 0xFF) / 255,
+                green: CGFloat((value >> 8) & 0xFF) / 255,
+                blue: CGFloat(value & 0xFF) / 255,
+                alpha: 1
+            )
+        }
+        let lightColor = color(light)
+        let darkColor = color(dark)
+        return Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? darkColor : lightColor
+        })
+    }
+}
+
+enum WidmutSpacing {
+    static let xSmall: CGFloat = 4
+    static let small: CGFloat = 8
+    static let regular: CGFloat = 12
+    static let comfortable: CGFloat = 16
+    static let section: CGFloat = 20
+    static let page: CGFloat = 28
+}
+
+enum WidmutTypography {
+    static let pageTitle = Font.system(size: 26, weight: .semibold)
+    static let sectionTitle = Font.system(size: 15, weight: .semibold)
+    static let body = Font.system(size: 13)
+    static let caption = Font.system(size: 12)
 }
 
 // MARK: - Modern Pro Card Surface (Replacing blurry glassmorphism)
@@ -30,7 +66,7 @@ enum GlowStyle { case rim, core, plain }
 struct GlowCard<Content: View>: View {
     var glow: Glow = .graphite
     var style: GlowStyle = .core
-    var padding: CGFloat = 20
+    var padding: CGFloat = 16
     var minHeight: CGFloat? = nil
     var fillsHeight = false
     var busy = false
@@ -47,7 +83,6 @@ struct GlowCard<Content: View>: View {
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
                     .strokeBorder(Theme.hairline, lineWidth: 1)
             }
-            .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
             .accessibilityElement(children: .contain)
             .reveal()
     }
@@ -106,7 +141,7 @@ struct PillButtonStyle: ButtonStyle {
     private var fill: Color {
         switch kind {
         case .primary: Theme.accent
-        case .secondary: Color.white.opacity(0.07)
+        case .secondary: Theme.surfaceRaised
         case .danger: Theme.danger.opacity(0.9)
         }
     }
@@ -118,6 +153,7 @@ private struct PillBody: View {
     let compact: Bool
     let configuration: ButtonStyleConfiguration
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
     @ViewState private var hover = false
 
     var body: some View {
@@ -125,17 +161,26 @@ private struct PillBody: View {
             .font(.system(size: compact ? 12 : 13, weight: .semibold))
             .padding(.horizontal, compact ? 12 : 18)
             .frame(height: compact ? 26 : 34)
-            .foregroundStyle(kind == .primary ? Color(red: 0.08, green: 0.05, blue: 0.02) : Color.white)
+            .foregroundStyle(kind == .primary ? Theme.onAccent : Theme.primaryText)
             .background {
-                Capsule().fill(fill)
-                if kind == .secondary { Pill().strokeBorder(Color.white.opacity(0.12), lineWidth: 1) }
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill)
+                if kind == .secondary {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1)
+                }
+            }
+            .overlay {
+                if focused {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Theme.accent, lineWidth: 2)
+                        .padding(-2)
+                }
             }
             .brightness(hover && enabled ? (kind == .primary ? 0.05 : 0.08) : 0)
             .opacity(!enabled ? 0.38 : configuration.isPressed ? 0.8 : 1)
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(Motion.quick, value: configuration.isPressed)
             .animation(Motion.quick, value: hover)
-            .contentShape(Capsule())
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .onHover { hover = $0 }
     }
 }
@@ -158,12 +203,12 @@ struct CircleIconButton: View {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
                 .frame(width: 34, height: 34)
-                .background(Circle().fill(Color.white.opacity(hover && enabled ? 0.12 : 0.06)))
-                .overlay(Circle().strokeBorder(Color.white.opacity(0.10)))
+                .background(Circle().fill(Theme.surfaceRaised))
+                .overlay(Circle().strokeBorder(Theme.hairline))
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.primaryText)
         .opacity(enabled ? 1 : 0.4)
         .onHover { hover = $0 }
         .animation(Motion.quick, value: hover)
@@ -188,7 +233,7 @@ struct PillPicker<Value: Hashable>: View {
                     }
                 } label: {
                     Text(title).font(.system(size: 12.5, weight: on ? .semibold : .regular))
-                        .foregroundStyle(on ? Color(red: 0.08, green: 0.05, blue: 0.02) : Color.white.opacity(0.70))
+                        .foregroundStyle(on ? Theme.onAccent : Theme.secondaryText)
                         .padding(.horizontal, 14).frame(height: 28)
                         .background { if on { Capsule().fill(Theme.accent).matchedGeometryEffect(id: "pill", in: pill) } }
                         .contentShape(Capsule())
@@ -198,14 +243,14 @@ struct PillPicker<Value: Hashable>: View {
             }
         }
         .padding(3)
-        .background(Capsule().fill(Color.white.opacity(0.06)))
+        .background(Capsule().fill(Theme.surfaceRaised))
         .overlay(Pill().strokeBorder(Theme.hairline))
     }
 }
 
 struct Tag: View {
     let text: String
-    var color: Color = .white
+    var color: Color = Theme.secondaryText
 
     var body: some View {
         Text(text)
@@ -221,11 +266,11 @@ struct Tag: View {
 
 extension View {
     func cardTitle() -> some View {
-        font(.system(size: 14.5, weight: .semibold)).foregroundStyle(Theme.primaryText)
+        font(WidmutTypography.sectionTitle).foregroundStyle(Theme.primaryText)
     }
 
     func caption() -> some View {
-        font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
+        font(WidmutTypography.caption).foregroundStyle(Theme.secondaryText)
     }
 }
 

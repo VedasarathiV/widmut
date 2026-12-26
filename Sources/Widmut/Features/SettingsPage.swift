@@ -86,7 +86,7 @@ struct SettingsPage: View {
                             switch touchID {
                             case true?: Tag(text: "On", color: Theme.accent)
                             case false?: Tag(text: "Off")
-                            case nil: PulseDot(color: .white)
+                            case nil: PulseDot(color: Theme.primaryText)
                             }
                         }
                         Text("Approve Widmut's administrator steps with your fingerprint instead of typing the password. Changing it asks for your password once.").caption()
@@ -282,7 +282,7 @@ struct SettingsPage: View {
                                 Spacer()
                                 Text(row.folderCount == 0 ? "No cache folder found" : "\(row.fileCount.formatted()) files · \(row.bytes.bytesText)")
                                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(Theme.secondaryText)
-                                if !row.complete { Tag(text: "Partial estimate", color: .orange) }
+                                if !row.complete { Tag(text: "Partial estimate", color: Theme.warning) }
                             }
                             .padding(.vertical, 7)
                             .overlay(alignment: .bottom) { Rectangle().fill(Theme.hairline).frame(height: 1) }
@@ -463,7 +463,7 @@ private struct PathListCard: View {
                 Text(caption).caption()
                 if !warning.isEmpty {
                     Label(warning, systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11.5)).foregroundStyle(.orange)
+                        .font(.system(size: 11.5)).foregroundStyle(Theme.warning)
                 }
                 if let saveError {
                     Label("Couldn’t update protected paths: \(saveError)", systemImage: "exclamationmark.triangle.fill")
@@ -473,7 +473,7 @@ private struct PathListCard: View {
                 HStack {
                     TextField("Add a path", text: $draft)
                         .textFieldStyle(.plain).padding(.horizontal, 12).frame(height: 32)
-                        .background(Capsule().fill(.white.opacity(0.07)))
+                        .background(Capsule().fill(Theme.primaryText.opacity(0.07)))
                         .onSubmit(add)
                     CircleIconButton(symbol: "folder.badge.plus", help: "Choose a folder") { choose() }
                 }
@@ -499,7 +499,7 @@ private struct PathListCard: View {
                             .accessibilityLabel("Remove \(entry)")
                         }
                         .padding(.leading, 12).padding(.trailing, 4).frame(height: 30)
-                        .background(Capsule().fill(.white.opacity(0.05)))
+                        .background(Capsule().fill(Theme.primaryText.opacity(0.05)))
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))
                     }
                 }

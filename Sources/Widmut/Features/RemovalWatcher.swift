@@ -65,7 +65,7 @@ final class RemovalWatcher {
                                     return (gone.map(\.bytes).reduce(0, +), failed.count)
                                 },
                                 close: { [weak self] in self?.hide() })
-        let host = NSHostingView(rootView: view.padding(30).preferredColorScheme(.dark))
+        let host = NSHostingView(rootView: view.padding(30))
         host.frame.size = host.fittingSize
         let panel = NSPanel(contentRect: host.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.contentView = host
@@ -158,9 +158,9 @@ private struct RemovalOffer: View {
                     AppIcon(path: app, size: 44)
                 } else {
                     Image(systemName: "shippingbox").font(.system(size: 19, weight: .medium))
-                        .foregroundStyle(Glow.ember.color)
+                        .foregroundStyle(Theme.accent)
                         .frame(width: 44, height: 44)
-                        .background(Circle().fill(Glow.ember.color.opacity(0.16)))
+                        .background(Circle().fill(Theme.accent.opacity(0.16)))
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).font(.system(size: 14, weight: .semibold)).lineLimit(2)

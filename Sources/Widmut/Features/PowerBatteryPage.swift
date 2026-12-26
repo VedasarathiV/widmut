@@ -6,15 +6,16 @@ import SwiftUI
 
 struct BatteryDetails: Sendable {
     let present: Bool
-    let currentPercent: Int
-    let healthPercent: Int
-    let cycleCount: Int
-    let temperatureC: Double
-    let isCharging: Bool
-    let externalConnected: Bool
-    let adapterWatts: Int
-    let designCapacity: Int
-    let maxCapacity: Int
+    let readError: String?
+    let currentPercent: Int?
+    let healthPercent: Int?
+    let cycleCount: Int?
+    let temperatureC: Double?
+    let isCharging: Bool?
+    let externalConnected: Bool?
+    let adapterWatts: Int?
+    let designCapacity: Int?
+    let maxCapacity: Int?
 }
 
 struct SleepAssertion: Identifiable, Hashable, Sendable {
@@ -22,10 +23,12 @@ struct SleepAssertion: Identifiable, Hashable, Sendable {
     let processName: String
     let assertionType: String
     let reason: String
+    let processIdentity: ProcessIdentity?
 
     var id: String { "\(pid):\(assertionType):\(reason)" }
     var isSystemCritical: Bool {
         pid <= 300 || processName == "powerd" || processName == "WindowServer" || processName == "loginwindow"
+            || processIdentity?.isAppleSystemExecutable == true
     }
 }
 
@@ -50,6 +53,7 @@ enum KeepAwakeDuration: String, CaseIterable, Identifiable {
 final class PowerBatteryStore: ObservableObject {
     @Published var battery: BatteryDetails?
     @Published var assertions: [SleepAssertion] = []
+    @Published var assertionsUnavailable: String?
     @Published var keepAwakeMode: KeepAwakeDuration = .off
     @Published var keepAwakeUntil: Date?
     @Published var loading = false
@@ -69,10 +73,11 @@ final class PowerBatteryStore: ObservableObject {
         loading = true
         Task.detached(priority: .userInitiated) { [weak self] in
             let bat = Self.readBattery()
-            let wakes = Self.readSleepAssertions()
+            let wakeResult = Self.readSleepAssertions()
             await MainActor.run { [weak self] in
                 self?.battery = bat
-                self?.assertions = wakes
+                self?.assertions = wakeResult.assertions
+                self?.assertionsUnavailable = wakeResult.error
                 self?.loading = false
             }
         }
@@ -80,10 +85,18 @@ final class PowerBatteryStore: ObservableObject {
 
     func stopAssertionProcess(_ item: SleepAssertion) {
         guard !item.isSystemCritical, item.pid > 1 else { return }
+        guard let identity = item.processIdentity, identity.isCurrent else {
+            statusNote = "\(item.processName) changed since the scan. Refresh the list before stopping it."
+            refresh()
+            return
+        }
         if Darwin.kill(item.pid, SIGTERM) == 0 {
-            statusNote = "Stopped \(item.processName) (PID \(item.pid))."
+            statusNote = "Sent a normal stop signal to \(item.processName) (PID \(item.pid)). Checking whether it exits…"
             Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(350))
+                try? await Task.sleep(for: .milliseconds(500))
+                self.statusNote = identity.isCurrent
+                    ? "Stop signal sent to \(item.processName), but it is still running. It may be saving work or ignoring the request."
+                    : "\(item.processName) stopped."
                 refresh()
             }
         } else {
@@ -151,16 +164,21 @@ final class PowerBatteryStore: ObservableObject {
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
         do { try p.run() } catch {
-            return BatteryDetails(present: false, currentPercent: 0, healthPercent: 0, cycleCount: 0,
-                                  temperatureC: 0, isCharging: false, externalConnected: true,
-                                  adapterWatts: 0, designCapacity: 0, maxCapacity: 0)
+            return BatteryDetails(present: false, readError: error.localizedDescription, currentPercent: nil, healthPercent: nil, cycleCount: nil,
+                                  temperatureC: nil, isCharging: nil, externalConnected: nil,
+                                  adapterWatts: nil, designCapacity: nil, maxCapacity: nil)
         }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
+        guard p.terminationStatus == 0 else {
+            return BatteryDetails(present: false, readError: "macOS battery probe exited with status \(p.terminationStatus).", currentPercent: nil, healthPercent: nil, cycleCount: nil,
+                                  temperatureC: nil, isCharging: nil, externalConnected: nil,
+                                  adapterWatts: nil, designCapacity: nil, maxCapacity: nil)
+        }
         guard let text = String(data: data, encoding: .utf8), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return BatteryDetails(present: false, currentPercent: 0, healthPercent: 0, cycleCount: 0,
-                                  temperatureC: 0, isCharging: false, externalConnected: true,
-                                  adapterWatts: 0, designCapacity: 0, maxCapacity: 0)
+            return BatteryDetails(present: false, readError: nil, currentPercent: nil, healthPercent: nil, cycleCount: nil,
+                                  temperatureC: nil, isCharging: nil, externalConnected: nil,
+                                  adapterWatts: nil, designCapacity: nil, maxCapacity: nil)
         }
 
         func intVal(_ key: String) -> Int? {
@@ -171,53 +189,58 @@ final class PowerBatteryStore: ObservableObject {
             return Int(text[r])
         }
 
-        func boolVal(_ key: String) -> Bool {
+        func boolVal(_ key: String) -> Bool? {
             let pattern = "\"\(key)\"\\s*=\\s*(Yes|No|true|false)"
             guard let regex = try? NSRegularExpression(pattern: pattern),
                   let m = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-                  let r = Range(m.range(at: 1), in: text) else { return false }
+                  let r = Range(m.range(at: 1), in: text) else { return nil }
             let s = text[r].lowercased()
             return s == "yes" || s == "true"
         }
 
-        let design = intVal("DesignCapacity") ?? 0
-        let maxCap = intVal("AppleRawMaxCapacity") ?? intVal("NominalChargeCapacity") ?? intVal("MaxCapacity") ?? 0
-        let health = (design > 0 && maxCap > 0) ? min(100, Int((Double(maxCap) / Double(design)) * 100.0)) : 100
-        let currentPct = intVal("CurrentCapacity") ?? 0
-        let cycles = intVal("CycleCount") ?? 0
-        let rawTemp = intVal("Temperature") ?? 0
-        let tempC = rawTemp > 0 ? Double(rawTemp) / 100.0 : 0
-        let watts = intVal("Watts") ?? 0
+        let design = intVal("DesignCapacity")
+        let maxCap = intVal("AppleRawMaxCapacity") ?? intVal("NominalChargeCapacity") ?? intVal("MaxCapacity")
+        let health: Int? = if let design, design > 0, let maxCap, maxCap > 0 {
+            min(100, Int((Double(maxCap) / Double(design)) * 100.0))
+        } else {
+            nil
+        }
+        let rawTemp = intVal("Temperature")
+        let tempC = rawTemp.map { Double($0) / 100.0 }
 
         return BatteryDetails(
             present: true,
-            currentPercent: currentPct,
+            readError: nil,
+            currentPercent: intVal("CurrentCapacity"),
             healthPercent: health,
-            cycleCount: cycles,
+            cycleCount: intVal("CycleCount"),
             temperatureC: tempC,
             isCharging: boolVal("IsCharging"),
             externalConnected: boolVal("ExternalConnected"),
-            adapterWatts: watts,
+            adapterWatts: intVal("Watts"),
             designCapacity: design,
             maxCapacity: maxCap
         )
     }
 
-    private nonisolated static func readSleepAssertions() -> [SleepAssertion] {
+    private nonisolated static func readSleepAssertions() -> (assertions: [SleepAssertion], error: String?) {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
         p.arguments = ["-g", "assertions"]
         let out = Pipe()
         p.standardOutput = out
         p.standardError = FileHandle.nullDevice
-        do { try p.run() } catch { return [] }
+        do { try p.run() } catch { return ([], "macOS couldn’t start the sleep-assertion check: \(error.localizedDescription)") }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        guard p.terminationStatus == 0 else {
+            return ([], "macOS sleep-assertion check exited with status \(p.terminationStatus).")
+        }
+        guard let text = String(data: data, encoding: .utf8) else { return ([], "macOS returned unreadable sleep-assertion data.") }
 
         var list: [SleepAssertion] = []
         let pattern = #"pid\s+(\d+)\(([^)]+)\):\s+\[[^\]]+\]\s+\S+\s+(\S+)\s+named:\s+"([^"]+)""#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return ([], "Widmut couldn’t interpret the sleep-assertion output.") }
         for line in text.split(separator: "\n") {
             let s = String(line)
             guard let m = regex.firstMatch(in: s, range: NSRange(s.startIndex..., in: s)),
@@ -230,15 +253,17 @@ final class PowerBatteryStore: ObservableObject {
                 pid: pid,
                 processName: String(s[procR]),
                 assertionType: String(s[typeR]),
-                reason: String(s[reasonR])
+                reason: String(s[reasonR]),
+                processIdentity: ProcessIdentity.capture(pid: pid, expectedName: String(s[procR]))
             ))
         }
-        return list
+        return (list, nil)
     }
 }
 
 struct PowerBatteryPage: View {
     @ObservedObject var store: PowerBatteryStore
+    @ViewState private var confirmStop: ConfirmAction?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
@@ -249,14 +274,17 @@ struct PowerBatteryPage: View {
                         GlowCard(glow: .lime, style: .rim, padding: 18) {
                             VStack(alignment: .leading, spacing: 10) {
                                 HStack {
-                                    Label("Charge", systemImage: bat.isCharging ? "bolt.fill" : "battery.100")
-                                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Glow.lime.color)
+                                    Label("Charge", systemImage: bat.isCharging == true ? "bolt.fill" : "battery.100")
+                                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.success)
                                     Spacer()
-                                    Tag(text: bat.isCharging ? "Charging" : (bat.externalConnected ? "AC" : "Battery"),
-                                        color: bat.isCharging ? Glow.lime.color : Theme.accent)
+                                    let source = bat.isCharging == true ? "Charging" : (bat.externalConnected.map { $0 ? "AC Power" : "Battery" } ?? "Power status unavailable")
+                                    Tag(text: source,
+                                        color: bat.isCharging == true ? Theme.success : Theme.accent)
                                 }
-                                MetricValue(value: "\(bat.currentPercent)", unit: "%", dot: 5)
-                                DotMeter(value: Double(bat.currentPercent) / 100.0, count: 22, color: Glow.lime.color)
+                                MetricValue(value: bat.currentPercent.map(String.init) ?? "—", unit: bat.currentPercent == nil ? "Unavailable" : "%", dot: 5)
+                                if let percent = bat.currentPercent {
+                                    DotMeter(value: min(1, max(0, Double(percent) / 100.0)), count: 22, color: Theme.success)
+                                }
                             }
                         }
 
@@ -264,9 +292,11 @@ struct PowerBatteryPage: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Label("Battery Health", systemImage: "heart.fill")
                                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Glow.blue.color)
-                                MetricValue(value: "\(bat.healthPercent)", unit: "%", dot: 5)
-                                DotMeter(value: Double(bat.healthPercent) / 100.0, count: 22,
-                                         color: bat.healthPercent >= 80 ? Glow.blue.color : Theme.accent)
+                                MetricValue(value: bat.healthPercent.map(String.init) ?? "—", unit: bat.healthPercent == nil ? "Unavailable" : "%", dot: 5)
+                                if let percent = bat.healthPercent {
+                                    DotMeter(value: min(1, max(0, Double(percent) / 100.0)), count: 22,
+                                             color: percent >= 80 ? Glow.blue.color : Theme.warning)
+                                }
                             }
                         }
 
@@ -274,16 +304,22 @@ struct PowerBatteryPage: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 Label("Cycles & Temp", systemImage: "thermometer.medium")
                                     .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.accent)
-                                MetricValue(value: "\(bat.cycleCount)", unit: "cycles", dot: 5)
-                                Text(bat.temperatureC > 0 ? String(format: "%.1f °C · %d W", bat.temperatureC, bat.adapterWatts) : "\(bat.adapterWatts) W adapter")
+                                MetricValue(value: bat.cycleCount.map(String.init) ?? "—", unit: bat.cycleCount == nil ? "Cycles unavailable" : "cycles", dot: 5)
+                                Text(batteryDetailLine(temperature: bat.temperatureC, watts: bat.adapterWatts))
                                     .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
                             }
                         }
                     }
                 } else {
                     GlowCard(glow: .sage, style: .plain, padding: 16) {
-                        Label("Desktop Mac (AC Power) — Keep Awake & Sleep Assertions are active.", systemImage: "desktopcomputer")
-                            .font(.system(size: 13.5, weight: .medium))
+                        VStack(alignment: .leading, spacing: 5) {
+                            Label(bat.readError == nil ? "No battery telemetry is available" : "Battery readings unavailable",
+                                  systemImage: bat.readError == nil ? "desktopcomputer" : "exclamationmark.triangle")
+                                .font(.system(size: 13.5, weight: .medium))
+                                .foregroundStyle(bat.readError == nil ? Theme.secondaryText : Theme.warning)
+                            if let error = bat.readError { Text(error).caption() }
+                            Text("Keep Awake and sleep assertions are still available.").caption()
+                        }
                     }
                 }
             }
@@ -327,12 +363,17 @@ struct PowerBatteryPage: View {
                         Label("Sleep-Drain Detective", systemImage: "moon.zzz.fill")
                             .font(.system(size: 16, weight: .semibold)).foregroundStyle(Glow.violet.color)
                         Spacer()
-                        Tag(text: "\(store.assertions.count) active", color: store.assertions.isEmpty ? Glow.lime.color : Theme.accent)
+                        Tag(text: "\(store.assertions.count) active", color: store.assertions.isEmpty ? Theme.success : Theme.accent)
                     }
 
-                    if store.assertions.isEmpty {
+                    if let error = store.assertionsUnavailable {
+                        Label("Sleep assertions unavailable", systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.warning)
+                        Text(error).caption()
+                        Button("Try again") { store.refresh() }.buttonStyle(.pillSecondary)
+                    } else if store.assertions.isEmpty {
                         Label("Nothing is blocking Mac sleep right now.", systemImage: "checkmark.circle.fill")
-                            .font(.system(size: 13)).foregroundStyle(Glow.lime.color)
+                            .font(.system(size: 13)).foregroundStyle(Theme.success)
                     } else {
                         ForEach(store.assertions) { item in
                             HStack(spacing: 12) {
@@ -346,9 +387,15 @@ struct PowerBatteryPage: View {
                                     Text(item.reason).font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText).lineLimit(1)
                                 }
                                 Spacer()
-                                Tag(text: item.assertionType, color: Glow.violet.color)
-                                if !item.isSystemCritical {
-                                    Button("Stop") { store.stopAssertionProcess(item) }
+                                    Tag(text: item.assertionType, color: Theme.accent)
+                                if !item.isSystemCritical, item.processIdentity != nil {
+                                    Button("Stop") {
+                                        confirmStop = ConfirmAction(
+                                            title: "Stop \(item.processName)?",
+                                            message: "This sends a normal quit signal to PID \(item.pid), which currently has a \(item.assertionType) sleep assertion. The assertion may be owned by a document or task in that app.",
+                                            button: "Stop Process"
+                                        ) { store.stopAssertionProcess(item) }
+                                    }
                                         .buttonStyle(.pillDanger)
                                 }
                             }
@@ -361,5 +408,20 @@ struct PowerBatteryPage: View {
         .onAppear {
             if store.battery == nil { store.refresh() }
         }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard !Task.isCancelled else { return }
+                store.refresh()
+            }
+        }
+        .confirmation($confirmStop)
+    }
+
+    private func batteryDetailLine(temperature: Double?, watts: Int?) -> String {
+        var details: [String] = []
+        if let temperature { details.append(String(format: "%.1f °C", temperature)) }
+        if let watts { details.append("\(watts) W adapter") }
+        return details.isEmpty ? "Battery telemetry unavailable" : details.joined(separator: " · ")
     }
 }
