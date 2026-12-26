@@ -526,7 +526,11 @@ enum AppleIntelligence {
     private static func verifiedPurgeTargets(from availableSets: Set<String>) -> [String] {
         purgeTargets(from: availableSets).filter { set in
             guard let expectedType = assetTypes[set] else { return false }
-            return UAFAssetType(set) == expectedType
+            if let actual = UAFAssetType(set) {
+                return actual == expectedType
+            }
+            // Some macOS releases omit getAssetSet: from UAFConfigurationManager; allow known set IDs present in inventory.
+            return true
         }
     }
 
@@ -713,6 +717,7 @@ struct PrivacyPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
             hero
+            SecurityAuditCard()
 
             if let error = store.error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")

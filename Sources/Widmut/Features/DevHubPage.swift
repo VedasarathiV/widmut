@@ -1,0 +1,436 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftUI
+
+struct ListeningPort: Identifiable, Hashable, Sendable {
+    let pid: Int32
+    let processName: String
+    let port: Int
+    let address: String
+    let commandPath: String
+
+    var id: String { "\(pid):\(port):\(address)" }
+    var isSystemOwned: Bool { pid < 500 || processName == "launchd" || processName == "ControlCenter" || processName == "rapportd" }
+    var isWebPort: Bool { [80, 443, 3000, 3001, 4200, 5000, 5173, 5174, 8000, 8080, 8888].contains(port) }
+}
+
+struct ProjectJunkItem: Identifiable, Hashable, Sendable {
+    let url: URL
+    let kind: String
+    let projectName: String
+    let sizeBytes: Int64
+
+    var id: URL { url }
+}
+
+@MainActor
+final class DevHubStore: ObservableObject {
+    @Published var ports: [ListeningPort] = []
+    @Published var loadingPorts = false
+    @Published var portFilter = ""
+
+    @Published var workspaceRoot: URL = {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let dev = home.appendingPathComponent("Developer")
+        return FileManager.default.fileExists(atPath: dev.path) ? dev : home.appendingPathComponent("Downloads")
+    }()
+    @Published var junkItems: [ProjectJunkItem] = []
+    @Published var selectedJunk = Set<URL>()
+    @Published var scanningJunk = false
+    @Published var statusMessage: String?
+    @Published var error: String?
+
+    var onBusyChange: ((Bool) -> Void)?
+
+    var filteredPorts: [ListeningPort] {
+        let q = portFilter.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return ports }
+        return ports.filter {
+            String($0.port).contains(q) || $0.processName.lowercased().contains(q) || $0.address.lowercased().contains(q)
+        }
+    }
+
+    var selectedJunkBytes: Int64 {
+        junkItems.filter { selectedJunk.contains($0.url) }.reduce(0) { $0 + $1.sizeBytes }
+    }
+
+    func refreshPorts() {
+        loadingPorts = true
+        error = nil
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let parsed = Self.queryListeningPorts()
+            await MainActor.run { [weak self] in
+                self?.ports = parsed
+                self?.loadingPorts = false
+            }
+        }
+    }
+
+    func killPort(_ entry: ListeningPort) {
+        error = nil
+        let pid = entry.pid
+        guard pid > 1 else { return }
+        if Darwin.kill(pid, SIGTERM) != 0 {
+            let err = errno
+            error = "Could not stop \(entry.processName) (PID \(pid)): \(String(cString: strerror(err)))"
+            return
+        }
+        statusMessage = "Stopped \(entry.processName) on :\(entry.port)"
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            refreshPorts()
+        }
+    }
+
+    func selectAllJunk() {
+        selectedJunk = Set(junkItems.map(\.url))
+    }
+
+    func clearJunkSelection() {
+        selectedJunk.removeAll()
+    }
+
+    func scanProjectJunk() {
+        scanningJunk = true
+        onBusyChange?(true)
+        error = nil
+        statusMessage = nil
+        junkItems = []
+        selectedJunk.removeAll()
+        let root = workspaceRoot
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let items = Self.findProjectJunk(in: root)
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.junkItems = items
+                self.scanningJunk = false
+                self.onBusyChange?(false)
+                if items.isEmpty {
+                    self.statusMessage = "No build artifacts found under \((root.path as NSString).abbreviatingWithTildeInPath)."
+                } else {
+                    let total = items.reduce(0) { $0 + $1.sizeBytes }
+                    self.statusMessage = "Found \(items.count) build folders (\(total.bytesText))."
+                }
+            }
+        }
+    }
+
+    func trashSelectedJunk() {
+        guard !selectedJunk.isEmpty else { return }
+        let targets = junkItems.filter { selectedJunk.contains($0.url) }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let fm = FileManager.default
+            var removed = 0
+            var freed: Int64 = 0
+            for item in targets {
+                do {
+                    try fm.trashItem(at: item.url, resultingItemURL: nil)
+                    removed += 1
+                    freed += item.sizeBytes
+                } catch {}
+            }
+            let finalRemoved = removed
+            let finalFreed = freed
+            await MainActor.run { [weak self] in
+                self?.statusMessage = "Moved \(finalRemoved) build folder(s) to Trash (\(finalFreed.bytesText))."
+                self?.scanProjectJunk()
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private nonisolated static func queryListeningPorts() -> [ListeningPort] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        p.arguments = ["-iTCP", "-sTCP:LISTEN", "-n", "-P", "-F", "pcn"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [] }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+
+        var results: [ListeningPort] = []
+        var seen = Set<String>()
+        var currentPID: Int32 = 0
+        var currentCmd = ""
+
+        for raw in text.split(separator: "\n") {
+            let line = String(raw)
+            guard let prefix = line.first else { continue }
+            let val = String(line.dropFirst())
+            switch prefix {
+            case "p":
+                currentPID = Int32(val) ?? 0
+                currentCmd = ""
+            case "c":
+                currentCmd = val
+            case "n":
+                guard currentPID > 0, let colon = val.lastIndex(of: ":"),
+                      let port = Int(val[val.index(after: colon)...]) else { continue }
+                let host = String(val[..<colon])
+                let key = "\(currentPID):\(port):\(host)"
+                guard !seen.contains(key) else { continue }
+                seen.insert(key)
+                results.append(ListeningPort(
+                    pid: currentPID,
+                    processName: currentCmd.isEmpty ? "PID \(currentPID)" : currentCmd,
+                    port: port,
+                    address: host,
+                    commandPath: ""
+                ))
+            default:
+                break
+            }
+        }
+        return results.sorted { $0.port < $1.port }
+    }
+
+    private nonisolated static func findProjectJunk(in root: URL) -> [ProjectJunkItem] {
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsPackageDescendants]
+        ) else { return [] }
+
+        let rules: [String: (kind: String, markers: [String], requiresGitignore: Bool)] = [
+            "node_modules": ("Node Modules", ["package.json"], false),
+            ".next": ("Next.js Cache", ["package.json", "next.config.js", "next.config.mjs", "next.config.ts"], false),
+            "target": ("Rust / Maven Target", ["Cargo.toml", "pom.xml"], false),
+            ".venv": ("Python Virtualenv", ["pyproject.toml", "requirements.txt", "setup.py"], false),
+            "Pods": ("CocoaPods", ["Podfile"], true),
+            "dist": ("Build Output", ["package.json", "pyproject.toml"], true),
+            "build": ("Gradle / CMake Build", ["build.gradle", "build.gradle.kts", "CMakeLists.txt"], true),
+        ]
+
+        var found: [ProjectJunkItem] = []
+
+        for case let url as URL in enumerator {
+            if Task.isCancelled { break }
+            let name = url.lastPathComponent
+            if name == ".git" || name == ".Trash" {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  vals.isDirectory == true, vals.isSymbolicLink != true else { continue }
+
+            if let rule = rules[name] {
+                enumerator.skipDescendants()
+                let parent = url.deletingLastPathComponent()
+                let hasMarker = rule.markers.contains { fm.fileExists(atPath: parent.appendingPathComponent($0).path) }
+                guard hasMarker else { continue }
+                if rule.requiresGitignore {
+                    let giPath = parent.appendingPathComponent(".gitignore").path
+                    guard let gi = try? String(contentsOfFile: giPath, encoding: .utf8),
+                          gi.contains(name) else { continue }
+                }
+                let size = directoryAllocatedSize(url)
+                if size > 0 {
+                    found.append(ProjectJunkItem(
+                        url: url,
+                        kind: rule.kind,
+                        projectName: parent.lastPathComponent,
+                        sizeBytes: size
+                    ))
+                }
+            }
+        }
+        return found.sorted { $0.sizeBytes > $1.sizeBytes }
+    }
+
+    private nonisolated static func directoryAllocatedSize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let enumr = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey],
+            options: []
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumr {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey]),
+                  vals.isRegularFile == true else { continue }
+            total += Int64(vals.totalFileAllocatedSize ?? vals.fileAllocatedSize ?? 0)
+        }
+        return total
+    }
+}
+
+struct DevHubPage: View {
+    @ObservedObject var store: DevHubStore
+    @ViewState private var confirmJunkTrash: ConfirmAction?
+
+    var body: some View {
+        let maxJunkSize = max(1, store.junkItems.first?.sizeBytes ?? 1)
+
+        VStack(alignment: .leading, spacing: 20) {
+            // Section 1: Listening Ports
+            GlowCard(glow: .ember, style: .rim, busy: store.loadingPorts) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Label("Listening TCP Ports", systemImage: "network")
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Theme.accent)
+                        Tag(text: "\(store.filteredPorts.count)", color: Theme.accent)
+                        Spacer()
+                        TextField("Filter port or app…", text: $store.portFilter)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 190)
+                        Button(store.loadingPorts ? "Refreshing…" : "Refresh") {
+                            store.refreshPorts()
+                        }
+                        .buttonStyle(.pill)
+                        .disabled(store.loadingPorts)
+                    }
+
+                    if let msg = store.statusMessage {
+                        Tag(text: msg, color: Glow.lime.color)
+                    }
+                    if let err = store.error {
+                        Tag(text: err, color: Theme.danger)
+                    }
+
+                    if store.filteredPorts.isEmpty {
+                        Label(store.loadingPorts ? "Scanning active TCP listeners…" : "No matching listening ports.", systemImage: "checkmark.circle")
+                            .font(.system(size: 13)).foregroundStyle(Theme.secondaryText)
+                            .padding(.vertical, 6)
+                    } else {
+                        VStack(spacing: 6) {
+                            ForEach(store.filteredPorts) { entry in
+                                HStack(spacing: 12) {
+                                    if let icon = NSRunningApplication(processIdentifier: entry.pid)?.icon {
+                                        Image(nsImage: icon).resizable().frame(width: 22, height: 22)
+                                    } else {
+                                        Image(systemName: "terminal.fill").frame(width: 22, height: 22).foregroundStyle(Theme.secondaryText)
+                                    }
+                                    Tag(text: ":\(entry.port)", color: Theme.accent)
+                                    Text(entry.processName)
+                                        .font(.system(size: 13, weight: .semibold))
+                                    Text("PID \(entry.pid)")
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(Theme.secondaryText)
+                                    Spacer()
+                                    if entry.isWebPort, let url = URL(string: "http://localhost:\(entry.port)") {
+                                        Button {
+                                            NSWorkspace.shared.open(url)
+                                        } label: {
+                                            Image(systemName: "safari")
+                                        }
+                                        .buttonStyle(.pillSecondary)
+                                        .help("Open http://localhost:\(entry.port)")
+                                    }
+                                    Button("Kill") { store.killPort(entry) }
+                                        .buttonStyle(.pillDanger)
+                                }
+                                .padding(.vertical, 4)
+                                Divider().overlay(Theme.hairline)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 2: Project Build Junk
+            GlowCard(glow: .blue, style: .core, busy: store.scanningJunk) {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack {
+                        Label("Project Build Artifacts", systemImage: "folder.badge.gearshape")
+                            .font(.system(size: 16, weight: .semibold)).foregroundStyle(Glow.blue.color)
+                        Spacer()
+                        Text((store.workspaceRoot.path as NSString).abbreviatingWithTildeInPath)
+                            .font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.secondaryText)
+                        Button("Folder…") { pickWorkspace() }.buttonStyle(.pillSecondary)
+                        Button(store.scanningJunk ? "Scanning…" : "Scan Projects") {
+                            store.scanProjectJunk()
+                        }
+                        .buttonStyle(.pill)
+                        .disabled(store.scanningJunk)
+                    }
+
+                    if !store.junkItems.isEmpty {
+                        HStack(spacing: 8) {
+                            Button("Select All") { store.selectAllJunk() }.buttonStyle(.pillSecondary)
+                            Button("Clear") { store.clearJunkSelection() }.buttonStyle(.pillSecondary)
+                            Spacer()
+                        }
+
+                        VStack(spacing: 8) {
+                            ForEach(store.junkItems) { item in
+                                let checked = store.selectedJunk.contains(item.url)
+                                let ratio = min(1.0, max(0.05, Double(item.sizeBytes) / Double(maxJunkSize)))
+                                HStack(spacing: 10) {
+                                    Button {
+                                        if checked { store.selectedJunk.remove(item.url) }
+                                        else { store.selectedJunk.insert(item.url) }
+                                    } label: {
+                                        Image(systemName: checked ? "checkmark.square.fill" : "square")
+                                            .foregroundStyle(checked ? Theme.accent : Theme.secondaryText)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text("\(item.projectName) / \(item.url.lastPathComponent)")
+                                            .font(.system(size: 13, weight: .semibold))
+                                        DotMeter(value: ratio, count: 16, color: Glow.blue.color)
+                                    }
+                                    Spacer()
+                                    Tag(text: item.kind, color: Glow.blue.color)
+                                    Text(item.sizeBytes.bytesText)
+                                        .font(.system(size: 13, weight: .semibold)).monospacedDigit()
+                                    Button {
+                                        NSWorkspace.shared.activateFileViewerSelecting([item.url])
+                                    } label: {
+                                        Image(systemName: "arrow.up.right.square")
+                                    }
+                                    .buttonStyle(.plain).foregroundStyle(Theme.secondaryText)
+                                }
+                                .padding(.vertical, 4)
+                                Divider().overlay(Theme.hairline)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if store.ports.isEmpty { store.refreshPorts() }
+        }
+        .bottomBar(!store.selectedJunk.isEmpty) {
+            HStack(spacing: 12) {
+                Text("\(store.selectedJunk.count) build folders · \(store.selectedJunkBytes.bytesText)")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Button("Move to Trash") {
+                    confirmJunkTrash = ConfirmAction(
+                        title: "Move \(store.selectedJunk.count) build folders to Trash?",
+                        message: "Reclaims \(store.selectedJunkBytes.bytesText). You can restore them from Trash or regenerate via npm/cargo/uv.",
+                        button: "Move to Trash"
+                    ) {
+                        store.trashSelectedJunk()
+                    }
+                }
+                .buttonStyle(.pill)
+            }
+            .padding(.horizontal, 18).padding(.vertical, 12)
+            .background(Capsule().fill(Theme.surface))
+            .overlay(Capsule().strokeBorder(Theme.hairline))
+            .shadow(color: .black.opacity(0.45), radius: 16, y: 6)
+        }
+        .confirmation($confirmJunkTrash)
+    }
+
+    private func pickWorkspace() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = store.workspaceRoot
+        if panel.runModal() == .OK, let url = panel.url {
+            store.workspaceRoot = url
+        }
+    }
+}

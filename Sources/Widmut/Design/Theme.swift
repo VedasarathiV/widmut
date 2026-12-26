@@ -1,21 +1,10 @@
 import SwiftUI
 
-/// Modern Pro palette for Widmut, grounded in the iconic alien logo's warm amber glow.
-/// Tech accents: Solar Amber (brand), Vivid Violet, Rose, Mint Emerald, and Slate.
+/// One restrained brand color for navigation and feature accents.
 enum Glow: CaseIterable {
     case magenta, violet, blue, ember, sage, lime, graphite
 
-    var color: Color {
-        switch self {
-        case .magenta: Color(red: 0.94, green: 0.28, blue: 0.52) // Vibrant Rose
-        case .violet: Color(red: 0.55, green: 0.40, blue: 0.98) // Electric Violet
-        case .blue: Color(red: 0.20, green: 0.50, blue: 0.98) // Royal Azure
-        case .ember: Color(red: 0.98, green: 0.58, blue: 0.13) // Widmut Solar Amber (#FA9322)
-        case .sage: Color(red: 0.35, green: 0.75, blue: 0.75) // Cool Slate Teal
-        case .lime: Color(red: 0.10, green: 0.80, blue: 0.50) // Vivid Emerald Mint
-        case .graphite: Color(red: 0.45, green: 0.50, blue: 0.60) // Refined Slate
-        }
-    }
+    var color: Color { Theme.accent }
 }
 
 enum Theme {
@@ -52,131 +41,39 @@ struct GlowCard<Content: View>: View {
             .padding(padding)
             .frame(maxWidth: .infinity, minHeight: minHeight,
                    maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
-            .background { GlowSurface(glow: glow, style: style, busy: busy) }
+            .background { GlowSurface(busy: busy) }
             .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .strokeBorder(cardBorder, lineWidth: 1)
+                    .strokeBorder(Theme.hairline, lineWidth: 1)
             }
             .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
             .accessibilityElement(children: .contain)
             .reveal()
     }
 
-    private var cardBorder: LinearGradient {
-        switch style {
-        case .rim:
-            LinearGradient(
-                colors: [glow.color.opacity(0.85), glow.color.opacity(0.25), Color.white.opacity(0.06)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        case .core:
-            LinearGradient(
-                colors: [Color.white.opacity(0.14), Color.white.opacity(0.04), Color.white.opacity(0.02)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        case .plain:
-            LinearGradient(
-                colors: [Color.white.opacity(0.08), Color.white.opacity(0.04)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        }
-    }
 }
 
 struct GlowSurface: View {
-    let glow: Glow
-    let style: GlowStyle
     var busy = false
-    @ViewState private var lit = Motion.reduced
-    @ViewState private var pulse = false
 
     var body: some View {
-        ZStack {
-            // Quiet solid surfaces keep text legible and cards easy to scan.
-            Theme.surface
-
-            // Subtle top highlight sheen (replaces heavy glassmorphism blur)
-            LinearGradient(
-                colors: [Color.white.opacity(0.025), Color.clear],
-                startPoint: .top,
-                endPoint: .center
-            )
-
-            switch style {
-            case .rim:
-                // Subtle top edge ambient accent
-                LinearGradient(
-                    colors: [glow.color.opacity(lit ? 0.075 : 0.035), Color.clear],
-                    startPoint: .top,
-                    endPoint: .center
-                )
-            case .core:
-                // Gentle ambient core glow
-                LinearGradient(
-                    colors: [glow.color.opacity(lit ? 0.045 : 0.018), Color.clear],
-                    startPoint: .topLeading,
-                    endPoint: .center
-                )
-            case .plain:
-                EmptyView()
+        Theme.surface
+            .overlay {
+                if busy {
+                    RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
+                        .stroke(Theme.accent.opacity(0.24), lineWidth: 1)
+                }
             }
-
-            if busy {
-                RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .stroke(glow.color.opacity(pulse ? 0.42 : 0.13), lineWidth: 1.25)
-            }
-        }
-        .onAppear {
-            guard !lit else { return }
-            withAnimation(.easeOut(duration: 0.8)) { lit = true }
-        }
-        .onChange(of: busy, initial: true) { _, isBusy in
-            guard !Motion.reduced else { return }
-            withAnimation(isBusy ? .easeInOut(duration: 1.2).repeatForever(autoreverses: true) : .easeOut(duration: 0.5)) {
-                pulse = isBusy
-            }
-        }
     }
 }
 
 // MARK: - Clean Background
 
-struct DotGrid: View {
-    private static let tile: NSImage = {
-        let spacing: CGFloat = 20, dot: CGFloat = 1.2
-        return NSImage(size: NSSize(width: spacing, height: spacing), flipped: false) { _ in
-            NSColor.white.withAlphaComponent(0.018).setFill()
-            NSBezierPath(ovalIn: NSRect(x: spacing / 2, y: spacing / 2, width: dot, height: dot)).fill()
-            return true
-        }
-    }()
-
-    var body: some View {
-        Image(nsImage: Self.tile).resizable(resizingMode: .tile).allowsHitTesting(false)
-    }
-}
-
-/// Refined ambient background with subtle, non-intrusive accent lighting
 struct AmbientBackground: View {
-    var tint: Glow = .ember
-
     var body: some View {
-        ZStack {
-            Theme.background
-            // Very soft, refined micro-lighting
-            Circle()
-                .fill(RadialGradient(colors: [tint.color.opacity(0.055), Color.clear],
-                                     center: .center, startRadius: 0, endRadius: 360))
-                .frame(width: 720, height: 720)
-                .offset(x: 320, y: -240)
-            DotGrid()
-        }
+        Theme.background
         .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.8), value: tint)
     }
 }
 

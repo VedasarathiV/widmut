@@ -82,7 +82,7 @@ static void UAFResetUsingService(NSString *service, NSArray<NSString *> *assetSe
     completion(UAFError(@"asset service interface unavailable"));
     return;
   }
-  NSXPCConnection *connection = [[NSXPCConnection alloc] initWithMachServiceName:kService
+  NSXPCConnection *connection = [[NSXPCConnection alloc] initWithMachServiceName:service
                                                                         options:0];
   connection.remoteObjectInterface = [interfaceClass defaultInterface];
   [connection resume];

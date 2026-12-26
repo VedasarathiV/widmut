@@ -631,7 +631,7 @@ private struct AppleModelsCard: View {
         guard storage.purgeableSetCount > 0 else {
             return "Widmut measured model storage, but Apple’s current inventory didn’t identify supported sets to purge. No purge action is available."
         }
-        return "Widmut can ask Apple to remove \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s"). macOS decides when files are released and may download them again."
+        return "Apple Intelligence models are managed by macOS (SIP-protected). Toggle Apple Intelligence off in System Settings to release system model storage, or use Purge to ask macOS to reset \(storage.purgeableSetCount) model set\(storage.purgeableSetCount == 1 ? "" : "s")."
     }
 
     private func refreshSize() async {
@@ -684,12 +684,12 @@ private struct AppleModelsCard: View {
                         actionIsError = true
                         let remaining = snapshot.bytes.map(\.bytesText) ?? "an unknown amount"
                         actionMessage = "Apple still reports \(remaining) for supported models. Close apps using Apple Intelligence, then try again."
-                    } else if let bytes = snapshot.bytes {
+                    } else if let bytes = snapshot.bytes, bytes > 0 {
                         actionIsError = false
-                        actionMessage = "Apple accepted the request. It still reports \(bytes.bytesText); macOS may release those files later."
+                        actionMessage = "macOS is still holding \(bytes.bytesText) in SIP-protected storage. Open Apple Intelligence Settings and toggle it off to release it."
                     } else {
                         actionIsError = false
-                        actionMessage = "Apple accepted the request, but Widmut can’t confirm the remaining disk size yet."
+                        actionMessage = "Purge request sent to macOS. Open Apple Intelligence Settings if you want to disable Apple Intelligence completely."
                     }
                 }
             }

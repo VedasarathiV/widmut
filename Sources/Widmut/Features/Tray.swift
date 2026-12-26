@@ -42,6 +42,24 @@ struct TrayView: View {
                 TrayRow(title: "Caches and logs", value: scanValue(model.clean, \.total), busy: model.clean.scanning,
                         clean: canClean ? { open(.cleanup); model.askCleanAt = Date() } : nil) { open(.cleanup) }
                 row("Leftovers of removed apps", value: leftoversValue, busy: leftovers.scanning, page: .uninstall)
+                TrayRow(
+                    title: "Keep Awake (Caffeine)",
+                    value: model.power.keepAwakeMode == .off ? "Off" : model.power.keepAwakeMode.rawValue,
+                    busy: false,
+                    clean: nil
+                ) {
+                    model.power.setKeepAwake(model.power.keepAwakeMode == .off ? .oneHour : .off)
+                }
+                if let topAlert = model.proactive.alerts.first {
+                    TrayRow(
+                        title: topAlert.title,
+                        value: "Review",
+                        busy: false,
+                        clean: nil
+                    ) {
+                        open(topAlert.targetPage)
+                    }
+                }
             }
             .padding(6)
             .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.surface))

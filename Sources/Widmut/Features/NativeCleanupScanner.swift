@@ -1,0 +1,413 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftUI
+
+// MARK: - Consistent Disk Metrics (Single Source of Truth)
+
+struct AccurateDiskMetrics: Sendable {
+    let totalBytes: Int64
+    let physicalFreeBytes: Int64
+    let availableInclPurgeableBytes: Int64
+    let purgeableBytes: Int64
+    let usedBytes: Int64
+
+    static func current() -> AccurateDiskMetrics {
+        let root = URL(fileURLWithPath: "/")
+        let keys: Set<URLResourceKey> = [
+            .volumeTotalCapacityKey,
+            .volumeAvailableCapacityKey,
+            .volumeAvailableCapacityForImportantUsageKey,
+        ]
+        let vals = try? root.resourceValues(forKeys: keys)
+        let total = Int64(vals?.volumeTotalCapacity ?? 0)
+        let free = Int64(vals?.volumeAvailableCapacity ?? 0)
+        let available = vals?.volumeAvailableCapacityForImportantUsage ?? free
+        let purgeable = max(0, available - free)
+        let used = max(0, total - available)
+        return AccurateDiskMetrics(
+            totalBytes: total,
+            physicalFreeBytes: free,
+            availableInclPurgeableBytes: available,
+            purgeableBytes: purgeable,
+            usedBytes: used
+        )
+    }
+}
+
+// MARK: - Interactive Cleanup Item & Category Models
+
+struct CleanableFileEntry: Identifiable, Hashable, Sendable {
+    let url: URL
+    let name: String
+    let sizeBytes: Int64
+    let modifiedAt: Date
+    let isDirectory: Bool
+
+    var id: URL { url }
+    var displayPath: String { (url.path as NSString).abbreviatingWithTildeInPath }
+}
+
+enum NativeCleanupCategoryKind: String, CaseIterable, Identifiable, Sendable {
+    case userCaches = "User App Caches"
+    case appSupport = "Application Support Hogs"
+    case containers = "App Containers & Sandboxes"
+    case developer = "Xcode & Developer Caches"
+    case logs = "System & App Logs"
+    case mailAndMessages = "Mail & Messages Attachments"
+    case installers = "Old Installers (.dmg / .pkg)"
+    case trash = "Trash Bin"
+
+    var id: String { rawValue }
+
+    var symbol: String {
+        switch self {
+        case .userCaches: "internaldrive"
+        case .appSupport: "shippingbox"
+        case .containers: "cube.box"
+        case .developer: "hammer"
+        case .logs: "doc.text.magnifyingglass"
+        case .mailAndMessages: "paperclip"
+        case .installers: "opticaldiscdrive"
+        case .trash: "trash"
+        }
+    }
+
+    var safeByDefault: Bool {
+        switch self {
+        case .userCaches, .logs, .installers, .trash: true
+        case .appSupport, .containers, .developer, .mailAndMessages: false
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .userCaches: "Regenerable app caches in ~/Library/Caches"
+        case .appSupport: "Large folders in ~/Library/Application Support (review before trashing)"
+        case .containers: "Sandboxed app data in ~/Library/Containers"
+        case .developer: "Xcode DerivedData, Archives, CoreSimulator & package caches"
+        case .logs: "Diagnostic & crash logs"
+        case .mailAndMessages: "Downloaded email & iMessage attachments"
+        case .installers: "Disk images and installers in ~/Downloads"
+        case .trash: "Items currently sitting in ~/.Trash"
+        }
+    }
+}
+
+struct NativeCleanupCategory: Identifiable, Sendable {
+    let kind: NativeCleanupCategoryKind
+    var items: [CleanableFileEntry]
+
+    var id: NativeCleanupCategoryKind { kind }
+    var totalBytes: Int64 { items.reduce(0) { $0 + $1.sizeBytes } }
+}
+
+// MARK: - Native Cleanup & System Data Scanner
+
+@MainActor
+final class NativeCleanupStore: ObservableObject {
+    @Published var categories: [NativeCleanupCategory] = []
+    @Published var snapshots: [String] = []
+    @Published var selectedURLs = Set<URL>()
+    @Published var activeCategory: NativeCleanupCategoryKind? = .userCaches
+    @Published var scanning = false
+    @Published var cleaning = false
+    @Published var thinningSnapshots = false
+    @Published var progressText = ""
+    @Published var lastActionSummary: String?
+    @Published var lastActionIsError = false
+    @Published var diskMetrics = AccurateDiskMetrics.current()
+
+    var onBusyChange: ((Bool) -> Void)?
+
+    var totalFoundBytes: Int64 {
+        categories.reduce(0) { $0 + $1.totalBytes }
+    }
+
+    var selectedBytes: Int64 {
+        var sum: Int64 = 0
+        for cat in categories {
+            for item in cat.items where selectedURLs.contains(item.url) {
+                sum += item.sizeBytes
+            }
+        }
+        return sum
+    }
+
+    func selectedCount(in kind: NativeCleanupCategoryKind) -> Int {
+        categories.first(where: { $0.kind == kind })?.items.reduce(0) { count, item in
+            count + (selectedURLs.contains(item.url) ? 1 : 0)
+        } ?? 0
+    }
+
+    var selectedCategoryCount: Int {
+        categories.reduce(0) { count, category in
+            count + (category.items.contains { selectedURLs.contains($0.url) } ? 1 : 0)
+        }
+    }
+
+    func scanAll(preservingActionStatus: Bool = false) {
+        guard !scanning else { return }
+        scanning = true
+        onBusyChange?(true)
+        if !preservingActionStatus {
+            lastActionSummary = nil
+            lastActionIsError = false
+        }
+        progressText = "Scanning System Data, caches, containers & installers…"
+        diskMetrics = AccurateDiskMetrics.current()
+        let selectedBeforeScan = selectedURLs
+
+        Task.detached(priority: .userInitiated) { [weak self, selectedBeforeScan] in
+            let cats = Self.performFullScan()
+            let snaps = Self.listTimeMachineSnapshots()
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.categories = cats
+                self.snapshots = snaps
+                let availableURLs = Set(cats.flatMap(\.items).map(\.url))
+                self.selectedURLs = selectedBeforeScan.intersection(availableURLs)
+                if !cats.contains(where: { $0.kind == self.activeCategory }),
+                   let firstNonEmpty = cats.first(where: { !$0.items.isEmpty }) {
+                    self.activeCategory = firstNonEmpty.kind
+                }
+                self.scanning = false
+                self.onBusyChange?(false)
+                self.diskMetrics = AccurateDiskMetrics.current()
+                self.progressText = "Found \(self.totalFoundBytes.bytesText) across \(cats.flatMap(\.items).count) items."
+            }
+        }
+    }
+
+    func toggle(_ url: URL) {
+        guard !scanning, !cleaning else { return }
+        if selectedURLs.contains(url) { selectedURLs.remove(url) }
+        else { selectedURLs.insert(url) }
+    }
+
+    func clearSelection() {
+        guard !scanning, !cleaning else { return }
+        selectedURLs.removeAll()
+    }
+
+    func selectCategory(_ kind: NativeCleanupCategoryKind, select: Bool) {
+        guard !scanning, !cleaning else { return }
+        guard let cat = categories.first(where: { $0.kind == kind }) else { return }
+        for item in cat.items {
+            if select { selectedURLs.insert(item.url) }
+            else { selectedURLs.remove(item.url) }
+        }
+    }
+
+    func moveSelectedToTrash() {
+        guard !selectedURLs.isEmpty, !scanning, !cleaning else { return }
+        cleaning = true
+        lastActionSummary = nil
+        lastActionIsError = false
+        let targets = selectedURLs
+        let allItems = categories.flatMap(\.items).filter { targets.contains($0.url) }
+
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let fm = FileManager.default
+            var trashed = 0
+            var freed: Int64 = 0
+            var failed = 0
+            var trashedURLs = Set<URL>()
+
+            for item in allItems {
+                do {
+                    try fm.trashItem(at: item.url, resultingItemURL: nil)
+                    trashed += 1
+                    freed += item.sizeBytes
+                    trashedURLs.insert(item.url)
+                } catch {
+                    failed += 1
+                }
+            }
+
+            let finalTrashed = trashed
+            let finalFreed = freed
+            let finalFailed = failed
+            let finalTrashedURLs = trashedURLs
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.cleaning = false
+                self.selectedURLs.subtract(finalTrashedURLs)
+                self.lastActionSummary = "Moved \(finalTrashed) item(s) to Trash (\(finalFreed.bytesText))." +
+                    (finalFailed > 0 ? " Couldn’t move \(finalFailed) item(s); they remain selected for review." : "")
+                self.lastActionIsError = finalFailed > 0
+                self.scanAll(preservingActionStatus: true)
+            }
+        }
+    }
+
+    func thinLocalSnapshots() {
+        guard !cleaning, !scanning, !snapshots.isEmpty else { return }
+        cleaning = true
+        thinningSnapshots = true
+        lastActionSummary = nil
+        lastActionIsError = false
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
+            p.arguments = ["thinlocalsnapshots", "/", "21474836480", "4"]
+            p.standardOutput = FileHandle.nullDevice
+            p.standardError = FileHandle.nullDevice
+            var status: Int32 = -1
+            var launchError: String?
+            do {
+                try p.run()
+                p.waitUntilExit()
+                status = p.terminationStatus
+            } catch {
+                launchError = error.localizedDescription
+            }
+            let remaining = Self.listTimeMachineSnapshots()
+            let finalStatus = status
+            let finalLaunchError = launchError
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.snapshots = remaining
+                self.cleaning = false
+                self.thinningSnapshots = false
+                self.diskMetrics = AccurateDiskMetrics.current()
+                self.lastActionIsError = finalStatus != 0
+                self.lastActionSummary = finalStatus == 0
+                    ? "macOS completed the snapshot thinning request. Remaining snapshots: \(remaining.count)."
+                    : "macOS couldn’t thin the snapshots (exit \(finalStatus))." + (finalLaunchError.map { " \($0)" } ?? "")
+            }
+        }
+    }
+
+    // MARK: - Parallel Directory Walkers
+
+    private nonisolated static func performFullScan() -> [NativeCleanupCategory] {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let lib = home.appendingPathComponent("Library")
+
+        let specs: [(NativeCleanupCategoryKind, [URL], Int64)] = [
+            (.userCaches, [lib.appendingPathComponent("Caches")], 1_000_000),
+            (.appSupport, [lib.appendingPathComponent("Application Support")], 50_000_000),
+            (.containers, [lib.appendingPathComponent("Containers"), lib.appendingPathComponent("Group Containers")], 50_000_000),
+            (.developer, [
+                lib.appendingPathComponent("Developer/Xcode/DerivedData"),
+                lib.appendingPathComponent("Developer/Xcode/Archives"),
+                lib.appendingPathComponent("Developer/CoreSimulator/Devices"),
+                home.appendingPathComponent(".npm"),
+                home.appendingPathComponent(".cargo/registry"),
+            ], 5_000_000),
+            (.logs, [lib.appendingPathComponent("Logs")], 500_000),
+            (.mailAndMessages, [
+                lib.appendingPathComponent("Mail Downloads"),
+                lib.appendingPathComponent("Messages/Attachments"),
+            ], 1_000_000),
+            (.trash, [home.appendingPathComponent(".Trash")], 1),
+        ]
+
+        var results: [NativeCleanupCategory] = []
+        for (kind, roots, minBytes) in specs {
+            var entries: [CleanableFileEntry] = []
+            for root in roots {
+                entries.append(contentsOf: immediateChildrenSizes(in: root, minBytes: minBytes))
+            }
+            entries.sort { $0.sizeBytes > $1.sizeBytes }
+            results.append(NativeCleanupCategory(kind: kind, items: entries))
+        }
+
+        // Installers in ~/Downloads
+        let installers = findInstallers(in: home.appendingPathComponent("Downloads"))
+        results.append(NativeCleanupCategory(kind: .installers, items: installers))
+
+        return results.sorted { $0.totalBytes > $1.totalBytes }
+    }
+
+    private nonisolated static func immediateChildrenSizes(in dir: URL, minBytes: Int64) -> [CleanableFileEntry] {
+        let fm = FileManager.default
+        guard let children = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        var items: [CleanableFileEntry] = []
+        for child in children {
+            let name = child.lastPathComponent
+            if name.hasPrefix("com.apple.") && (dir.lastPathComponent == "Application Support" || dir.lastPathComponent == "Containers") {
+                continue
+            }
+            let vals = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey])
+            if vals?.isSymbolicLink == true { continue }
+            let isDir = vals?.isDirectory ?? false
+            let size: Int64 = isDir
+                ? allocatedDirSize(child)
+                : Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0)
+            guard size >= minBytes else { continue }
+            items.append(CleanableFileEntry(
+                url: child,
+                name: name,
+                sizeBytes: size,
+                modifiedAt: vals?.contentModificationDate ?? Date(),
+                isDirectory: isDir
+            ))
+        }
+        return items
+    }
+
+    private nonisolated static func findInstallers(in downloads: URL) -> [CleanableFileEntry] {
+        let fm = FileManager.default
+        let exts: Set<String> = ["dmg", "pkg", "iso", "xip"]
+        guard let children = try? fm.contentsOfDirectory(
+            at: downloads,
+            includingPropertiesForKeys: [.isRegularFileKey, .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ) else { return [] }
+
+        var list: [CleanableFileEntry] = []
+        for child in children where exts.contains(child.pathExtension.lowercased()) {
+            let vals = try? child.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey])
+            let size = Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0)
+            guard size > 0 else { continue }
+            list.append(CleanableFileEntry(
+                url: child,
+                name: child.lastPathComponent,
+                sizeBytes: size,
+                modifiedAt: vals?.contentModificationDate ?? Date(),
+                isDirectory: false
+            ))
+        }
+        return list.sorted { $0.sizeBytes > $1.sizeBytes }
+    }
+
+    private nonisolated static func allocatedDirSize(_ url: URL) -> Int64 {
+        let fm = FileManager.default
+        guard let enumr = fm.enumerator(
+            at: url,
+            includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey, .isUbiquitousItemKey],
+            options: []
+        ) else { return 0 }
+        var total: Int64 = 0
+        for case let fileURL as URL in enumr {
+            guard let vals = try? fileURL.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .isRegularFileKey, .isUbiquitousItemKey]),
+                  vals.isRegularFile == true,
+                  vals.isUbiquitousItem != true else { continue }
+            total += Int64(vals.totalFileAllocatedSize ?? vals.fileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
+    private nonisolated static func listTimeMachineSnapshots() -> [String] {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/tmutil")
+        p.arguments = ["listlocalsnapshots", "/"]
+        let out = Pipe()
+        p.standardOutput = out
+        p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return [] }
+        let data = out.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit()
+        guard let text = String(data: data, encoding: .utf8) else { return [] }
+        return text.split(separator: "\n")
+            .map(String.init)
+            .filter { $0.hasPrefix("com.apple.TimeMachine.") }
+    }
+}
