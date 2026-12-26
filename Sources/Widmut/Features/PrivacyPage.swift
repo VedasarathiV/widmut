@@ -255,6 +255,20 @@ enum PrivacyCatalog {
             id: "network-ds-store", group: .finder, title: "Stop .DS_Store files on network drives",
             detail: "Finder stops leaving hidden .DS_Store files in shared folders on other computers.",
             changes: [PrivacyChange(domain: "com.apple.desktopservices", key: "DSDontWriteNetworkStores", value: .bool(true))]),
+        PrivacySetting(
+            id: "hidden-files", group: .finder, title: "Show hidden files",
+            detail: "Show files such as .gitignore and .zshrc in Finder. Press Command-Shift-Period to toggle them too.",
+            changes: [PrivacyChange(domain: "com.apple.finder", key: "AppleShowAllFiles", value: .bool(true))],
+            restart: ["Finder"]),
+        PrivacySetting(
+            id: "path-in-title", group: .finder, title: "Show the full path in Finder titles",
+            detail: "Finder window titles show the complete folder path, which helps when several folders share a name.",
+            changes: [PrivacyChange(domain: "com.apple.finder", key: "_FXShowPosixPathInTitle", value: .bool(true))],
+            restart: ["Finder"]),
+        PrivacySetting(
+            id: "expanded-save", group: .finder, title: "Expand Save dialogs",
+            detail: "Open Save dialogs with the full folder browser instead of the compact version.",
+            changes: [PrivacyChange(domain: Prefs.global, key: "NSNavPanelExpandedStateForSaveMode", value: .bool(true))]),
 
         // MARK: Dock and windows
         PrivacySetting(
@@ -441,8 +455,9 @@ final class PrivacyStore: ObservableObject {
 // MARK: - Apple Intelligence
 
 /// The on-device Apple Intelligence models and how much disk they take, plus model purging
-/// and configuration profile generation to turn features off and block downloads.
+/// and a reviewable, removable legacy restrictions profile for supported macOS versions.
 enum AppleIntelligence {
+    static let disableProfileIdentifier = "io.widmut.mac.apple-intelligence-off"
     static let modelFolders = [
         "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_GenerativeModels",
         "/System/Library/AssetsV2/com_apple_MobileAsset_UAF_FM_Visual",
@@ -472,6 +487,73 @@ enum AppleIntelligence {
     ]
 
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.AppleIntelligence-Settings.extension")!
+    static let profileSettingsURL = URL(string: "x-apple.systempreferences:com.apple.Profiles-Settings.extension")!
+
+    static var supportsLocalDisableProfile: Bool {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return localDisableProfileIsSupported(majorVersion: os.majorVersion, minorVersion: os.minorVersion)
+    }
+
+    static func localDisableProfileIsSupported(majorVersion: Int, minorVersion: Int) -> Bool {
+        majorVersion < 26 || (majorVersion == 26 && minorVersion < 4)
+    }
+
+    /// Legacy local configuration-profile controls used by RemoveMacAI. Apple deprecated
+    /// these Restrictions keys in macOS 26.4; current declarative controls require supervision.
+    /// Keep the profile explicit and reviewable, and never present it as a guaranteed switch.
+    static let disableProfileRestrictions: [String: Bool] = [
+        "allowAssistant": false,
+        "allowWritingTools": false,
+        "allowGenmoji": false,
+        "allowImagePlayground": false,
+        "allowMailSummary": false,
+        "allowMailSmartReplies": false,
+        "allowSafariSummary": false,
+        "allowNotesTranscriptionSummary": false,
+        "allowExternalIntelligenceIntegrations": false,
+        "allowExternalIntelligenceIntegrationsSignIn": false,
+    ]
+
+    static func disableProfileData() throws -> Data {
+        let restrictions: [String: Any] = [
+            "PayloadType": "com.apple.applicationaccess",
+            "PayloadVersion": 1,
+            "PayloadIdentifier": disableProfileIdentifier + ".restrictions",
+            "PayloadUUID": "F76A342B-15AB-49B5-A48A-9D3FB7372318",
+            "PayloadDisplayName": "Apple Intelligence restrictions",
+            "PayloadContent": disableProfileRestrictions,
+        ]
+        let marker: [String: Any] = [
+            "PayloadType": "com.apple.ManagedClient.preferences",
+            "PayloadVersion": 1,
+            "PayloadIdentifier": disableProfileIdentifier + ".status",
+            "PayloadUUID": "D318B71A-661C-4A18-9536-B2462BD71280",
+            "PayloadDisplayName": "Widmut profile status",
+            "PayloadContent": [disableProfileIdentifier: [
+                "Forced": [["mcx_preference_settings": ["disabled": true]]]
+            ]]
+        ]
+        let profile: [String: Any] = [
+            "PayloadType": "Configuration",
+            "PayloadVersion": 1,
+            "PayloadIdentifier": disableProfileIdentifier,
+            "PayloadUUID": "A139834A-CE57-4C2A-9734-052F4504B4D0",
+            "PayloadDisplayName": "Widmut · Apple Intelligence off",
+            "PayloadDescription": "Requests macOS to restrict Apple Intelligence features. Review before installing. Remove this profile in System Settings to undo.",
+            "PayloadOrganization": "Widmut",
+            "PayloadScope": "System",
+            "PayloadRemovalDisallowed": false,
+            "PayloadContent": [restrictions, marker],
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0)
+    }
+
+    static var disableProfileIsInstalled: Bool {
+        let domain = disableProfileIdentifier as CFString
+        CFPreferencesAppSynchronize(domain)
+        return CFPreferencesAppValueIsForced("disabled" as CFString, domain) &&
+            (CFPreferencesCopyAppValue("disabled" as CFString, domain) as? Bool == true)
+    }
 
     struct StorageSnapshot: Equatable, Sendable {
         let bytes: Int64?

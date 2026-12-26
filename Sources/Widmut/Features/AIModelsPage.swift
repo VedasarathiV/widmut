@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum AIProvider: String, CaseIterable, Identifiable, Sendable {
     case ollama
@@ -523,12 +524,15 @@ struct AIModelsPage: View {
 
 private struct AppleModelsCard: View {
     let onStorageChanged: () -> Void
+    @Environment(\.scenePhase) private var scenePhase
     @ViewState private var storage: AppleIntelligence.StorageSnapshot?
     @ViewState private var isCheckingModels = true
     @ViewState private var confirm: ConfirmAction?
     @ViewState private var actionMessage: String?
     @ViewState private var actionIsError = false
+    @ViewState private var actionIsWarning = false
     @ViewState private var isPurging = false
+    @ViewState private var disableProfileInstalled = false
 
     var body: some View {
         GlowCard(glow: .ember, style: .rim, padding: 16) {
@@ -538,6 +542,16 @@ private struct AppleModelsCard: View {
                 HStack(spacing: 7) {
                     Button(isPurging ? "Sending…" : "Purge models") { askToPurgeModels() }
                         .buttonStyle(.pillDanger).disabled(!canPurge)
+                    if disableProfileInstalled {
+                        Button("Remove profile…") { askToRemoveDisableProfile() }
+                            .buttonStyle(.pillSecondary).disabled(AppModel.reviewMode || isPurging)
+                    } else if AppleIntelligence.supportsLocalDisableProfile {
+                        Button("Create disable profile…") { askToPrepareDisableProfile() }
+                            .buttonStyle(.pillSecondary).disabled(AppModel.reviewMode || isPurging)
+                    } else {
+                        Tag(text: "Local profile unavailable", color: Theme.tertiaryText)
+                            .help("macOS 26.4 and later no longer honor these local legacy restrictions. Use Apple Intelligence Settings, or a supervised MDM device for managed controls.")
+                    }
                     if !AppModel.reviewMode && !isCheckingModels && storage?.bytes == nil {
                         Button("Check again") { Task { await refreshSize() } }
                             .buttonStyle(.pillSecondary)
@@ -550,11 +564,16 @@ private struct AppleModelsCard: View {
         .fixedSize(horizontal: false, vertical: true)
         .confirmation($confirm)
         .task {
+            disableProfileInstalled = AppleIntelligence.disableProfileIsInstalled
             if AppModel.reviewMode {
                 isCheckingModels = false
             } else {
                 await refreshSize()
             }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            disableProfileInstalled = AppleIntelligence.disableProfileIsInstalled
         }
     }
 
@@ -566,8 +585,18 @@ private struct AppleModelsCard: View {
                 HStack(spacing: 8) {
                     Text("Apple Intelligence").cardTitle()
                     storageTag
+                    if disableProfileInstalled {
+                        Tag(text: AppleIntelligence.supportsLocalDisableProfile ? "Profile installed" : "Legacy profile present",
+                            color: Theme.warning)
+                    }
                 }
                 Text(appleDescription).caption().fixedSize(horizontal: false, vertical: true)
+                if !AppleIntelligence.supportsLocalDisableProfile && !disableProfileInstalled {
+                    Label("On this macOS, Apple requires device supervision for managed AI restrictions. Use Settings to control Apple Intelligence on this Mac.",
+                          systemImage: "info.circle")
+                        .font(.system(size: 10.5, weight: .medium)).foregroundStyle(Theme.warning)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer(minLength: 8)
             Button("Settings") { NSWorkspace.shared.open(AppleIntelligence.settingsURL) }
@@ -581,16 +610,18 @@ private struct AppleModelsCard: View {
 
     @ViewBuilder private var actionFeedback: some View {
         if let actionMessage {
+            let tint = actionIsError ? Theme.danger : actionIsWarning ? Theme.warning : Theme.accent
             HStack(spacing: 8) {
-                Label(actionMessage, systemImage: actionIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                Label(actionMessage, systemImage: actionIsError || actionIsWarning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                     .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(actionIsError ? Theme.danger : Theme.accent)
+                    .foregroundStyle(tint)
                     .textSelection(.enabled)
                 Spacer(minLength: 4)
-                if actionIsError {
+                if actionIsError || actionIsWarning {
                     Button("Check again") {
                         self.actionMessage = nil
                         actionIsError = false
+                        actionIsWarning = false
                         Task { await refreshSize() }
                     }
                     .buttonStyle(.plain)
@@ -631,7 +662,41 @@ private struct AppleModelsCard: View {
         guard storage.purgeableSetCount > 0 else {
             return "Widmut measured model storage, but Apple’s current inventory didn’t identify supported sets to purge. No purge action is available."
         }
-        return "Apple Intelligence models are managed by macOS (SIP-protected). Toggle Apple Intelligence off in System Settings to release system model storage, or use Purge to ask macOS to reset \(storage.purgeableSetCount) model set\(storage.purgeableSetCount == 1 ? "" : "s")."
+        return "Apple manages these SIP-protected models. Purge asks macOS to reset \(storage.purgeableSetCount) supported model set\(storage.purgeableSetCount == 1 ? "" : "s"); it doesn’t bypass active-use locks or guarantee an immediate disk-space change."
+    }
+
+    private func askToPrepareDisableProfile() {
+        confirm = .init(
+            title: "Prepare an Apple Intelligence profile?",
+            message: "Widmut will save a reviewable configuration profile; it won’t install it. The profile requests that macOS disable Siri and common Apple Intelligence features. It doesn’t delete model files. Apple deprecated these legacy restriction keys in macOS 26.4, and its newer managed controls require supervision, so verify the result in System Settings after approval.",
+            button: "Choose where to save") {
+                let panel = NSSavePanel()
+                panel.title = "Save the Widmut disable profile"
+                panel.message = "Review this profile and install it manually in System Settings."
+                panel.nameFieldStringValue = "Widmut-Apple-Intelligence-Off.mobileconfig"
+                panel.allowedContentTypes = [UTType(filenameExtension: "mobileconfig") ?? .data]
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                do {
+                    try AppleIntelligence.disableProfileData().write(to: url, options: .atomic)
+                    actionIsError = false
+                    actionIsWarning = true
+                    actionMessage = "Profile saved for review. Install it in System Settings > General > Device Management; then check Apple Intelligence before purging again."
+                    NSWorkspace.shared.open(url)
+                } catch {
+                    actionIsError = true
+                    actionIsWarning = false
+                    actionMessage = "Widmut couldn’t save the profile: \(error.localizedDescription)"
+                }
+            }
+    }
+
+    private func askToRemoveDisableProfile() {
+        confirm = .init(
+            title: "Remove the Widmut profile?",
+            message: "System Settings will open to Device Management. Select the Widmut Apple Intelligence profile and remove it there. Removing the profile can turn its restrictions off and let macOS download model assets again.",
+            button: "Open profile settings") {
+                NSWorkspace.shared.open(AppleIntelligence.profileSettingsURL)
+            }
     }
 
     private func refreshSize() async {
@@ -650,20 +715,19 @@ private struct AppleModelsCard: View {
             isPurging = true
             AppleIntelligence.purgeModels { result in
                 isPurging = false
+                var report: AppleIntelligence.PurgeReport?
+                var requestError: Error?
                 switch result {
-                case .success(let report):
-                    actionIsError = !report.failures.isEmpty
-                    if report.failures.isEmpty {
-                        actionMessage = "Apple accepted requests for \(report.acceptedCount) model set\(report.acceptedCount == 1 ? "" : "s"). Checking the inventory…"
-                    } else if report.lockedCount > 0 {
-                        actionMessage = "macOS is still using \(report.lockedCount) model set\(report.lockedCount == 1 ? "" : "s"). Widmut is checking the rest; close Apple Intelligence apps and try again if models remain."
-                    } else {
-                        let reason = report.failures.first?.reason ?? "Apple rejected the request."
-                        actionMessage = "Apple rejected \(report.failures.count) model request\(report.failures.count == 1 ? "" : "s"). Checking what remains. \(reason)"
-                    }
+                case .success(let purgeReport):
+                    report = purgeReport
+                    actionIsError = false
+                    actionIsWarning = true
+                    actionMessage = "Apple replied. Checking which model sets remain…"
                 case .failure(let error):
-                    actionIsError = true
-                    actionMessage = "Widmut couldn’t send a safe model request. No broad request was sent. \(error.localizedDescription)"
+                    requestError = error
+                    actionIsError = false
+                    actionIsWarning = true
+                    actionMessage = "Apple replied with an error. Checking the model inventory…"
                 }
                 onStorageChanged()
                 isCheckingModels = true
@@ -674,22 +738,49 @@ private struct AppleModelsCard: View {
                     isCheckingModels = false
                     guard let snapshot else {
                         actionIsError = true
+                        actionIsWarning = false
                         actionMessage = "Apple’s reply arrived, but Widmut couldn’t verify the model inventory yet. Check again before retrying."
+                        return
+                    }
+                    if let requestError {
+                        actionIsError = true
+                        actionIsWarning = false
+                        actionMessage = "Apple rejected the purge request. Widmut can’t confirm that any model set was removed. \(requestError.localizedDescription)"
+                        return
+                    }
+                    guard let report else {
+                        actionIsError = true
+                        actionIsWarning = false
+                        actionMessage = "Widmut received no purge report and can’t confirm a model removal. Check again before retrying."
                         return
                     }
                     if snapshot.bytes == 0 {
                         actionIsError = false
+                        actionIsWarning = false
                         actionMessage = "Apple now reports no supported model storage. macOS may take time to update its Storage total."
-                    } else if let report = try? result.get(), !report.failures.isEmpty {
+                    } else if report.acceptedCount == 0 && report.lockedCount == report.attemptedCount && report.attemptedCount > 0 {
+                        actionIsError = false
+                        actionIsWarning = true
+                        actionMessage = "Apple kept all \(report.attemptedCount) model sets because they’re in use. No removal was confirmed. Turn Apple Intelligence off in Settings or use the disable profile, close apps that use it, then try again."
+                    } else if report.acceptedCount == 0 {
                         actionIsError = true
-                        let remaining = snapshot.bytes.map(\.bytesText) ?? "an unknown amount"
-                        actionMessage = "Apple still reports \(remaining) for supported models. Close apps using Apple Intelligence, then try again."
+                        actionIsWarning = false
+                        let reason = report.failures.first?.reason ?? "Apple rejected the request."
+                        actionMessage = "Apple rejected every model reset request. No removal was confirmed. \(reason)"
+                    } else if !report.failures.isEmpty {
+                        actionIsError = false
+                        actionIsWarning = true
+                        let locked = report.lockedCount > 0 ? " \(report.lockedCount) are still in use." : ""
+                        let remaining = snapshot.bytes.map { " Apple still reports \($0.bytesText) on disk." } ?? " Apple still doesn’t report a size."
+                        actionMessage = "Apple accepted \(report.acceptedCount) reset request\(report.acceptedCount == 1 ? "" : "s"); \(report.failures.count) failed.\(locked)\(remaining)"
                     } else if let bytes = snapshot.bytes, bytes > 0 {
                         actionIsError = false
-                        actionMessage = "macOS is still holding \(bytes.bytesText) in SIP-protected storage. Open Apple Intelligence Settings and toggle it off to release it."
+                        actionIsWarning = true
+                        actionMessage = "Apple accepted the reset request, but its inventory still reports \(bytes.bytesText). macOS may release the files later; Widmut didn’t delete them directly."
                     } else {
                         actionIsError = false
-                        actionMessage = "Purge request sent to macOS. Open Apple Intelligence Settings if you want to disable Apple Intelligence completely."
+                        actionIsWarning = true
+                        actionMessage = "Apple accepted the reset request, but the model size is still unknown. Removal is unverified; check again later."
                     }
                 }
             }

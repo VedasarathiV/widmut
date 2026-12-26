@@ -1,18 +1,22 @@
 import SwiftUI
 
-/// Streams `mo status --watch` while the overview is on screen.
+/// Streams system vitals while a Widmut window or menu-bar surface is visible.
 @MainActor
 final class StatusMonitor: ObservableObject {
     static let historyLength = 32
 
     @Published var status: SystemStatus?
     @Published var pressure: MemoryPressure?
+    /// One physical disk snapshot shared by every storage surface; never combine it with
+    /// Mole's independently rounded or cached `used` total in the same card.
+    @Published private(set) var diskMetrics = AccurateDiskMetrics.current()
     @Published var failed: String?
     @Published private(set) var checkedAt: Date?
     @Published private(set) var cpuHighFor: TimeInterval = 0
     /// Fixed-length histories (oldest first), so the sparks keep the same bar width from the start.
     @Published var rxHistory = Array(repeating: 0.0, count: historyLength)
     private var task: Task<Void, Never>?
+    private var diskRefreshTask: Task<Void, Never>?
     private var watchdogTask: Task<Void, Never>?
     private var startedAt = Date()
     private var cpuHighSince: Date?
@@ -27,6 +31,7 @@ final class StatusMonitor: ObservableObject {
     }
 
     func start() {
+        startDiskRefresh()
         guard task == nil else { return }
         startedAt = Date()
         failed = nil
@@ -55,17 +60,38 @@ final class StatusMonitor: ObservableObject {
                 self.failed = self.checkedAt == nil
                     ? "The live system status hasn’t produced a readable update yet."
                     : "Live system status stopped updating. The readings on screen may be out of date."
-                self.stop()
+                self.stopStatusStream()
                 return
             }
         }
     }
 
     func stop() {
+        stopStatusStream()
+        diskRefreshTask?.cancel()
+        diskRefreshTask = nil
+    }
+
+    private func stopStatusStream() {
         task?.cancel()
         task = nil
         watchdogTask?.cancel()
         watchdogTask = nil
+    }
+
+    /// Disk capacity comes from one lightweight filesystem query, independently of Mole's
+    /// status stream. Refresh while any Widmut surface is visible, even if status stalls.
+    private func startDiskRefresh() {
+        guard diskRefreshTask == nil else { return }
+        diskMetrics = AccurateDiskMetrics.current()
+        diskRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(3)) }
+                catch { return }
+                guard let self else { return }
+                self.diskMetrics = AccurateDiskMetrics.current()
+            }
+        }
     }
 
     /// The overview and the menu bar card share one stream: it runs while either is on screen.
@@ -209,7 +235,7 @@ struct OverviewPage: View {
     }
 
     private func diskCard(_ s: SystemStatus?) -> some View {
-        let metrics = AccurateDiskMetrics.current()
+        let metrics = monitor.diskMetrics
         let total = max(metrics.totalBytes, 1)
         let free = metrics.physicalFreeBytes
         let used = min(max(Double(metrics.usedBytes) / Double(total), 0), 1)
@@ -298,14 +324,15 @@ struct OverviewPage: View {
     }
 
     private func conditionCard(_ s: SystemStatus?) -> some View {
-        let findings = MacDiagnostics.findings(status: s, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor)
+        let findings = MacDiagnostics.findings(status: s, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor,
+                                               diskMetrics: monitor.diskMetrics)
         let available: [String] = [
-            s?.rootDisk == nil ? nil : "storage",
+            monitor.diskMetrics.isAvailable ? "storage" : nil,
             s?.cpu == nil ? nil : "CPU",
             monitor.pressure == nil ? nil : "memory pressure"
         ].compactMap { $0 }
         let missing: [String] = [
-            s?.rootDisk == nil ? "storage" : nil,
+            monitor.diskMetrics.isAvailable ? nil : "storage",
             s?.cpu == nil ? "CPU" : nil,
             monitor.pressure == nil ? "memory pressure" : nil
         ].compactMap { $0 }

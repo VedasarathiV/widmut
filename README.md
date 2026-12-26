@@ -58,6 +58,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 * **Guided Space Recovery:** One read-only starting point for cleanup and storage scans, with separate estimates, clear safety notes, on-demand large-app sizing, and expandable Docker and VM storage review for developers.
 * **App Uninstaller & Leftover Cleaner:** Completely remove applications alongside their hidden Application Support, cache, and preference files.
 * **AI Model Manager:** Inspect Apple Intelligence assets, Ollama models, and LM Studio models. See what is loaded in memory; unload local models or remove their disk files with provider-specific safeguards.
+* **Reversible Mac settings:** Restore each setting's previous value. Finder controls include hidden files, full folder paths in window titles, and expanded Save dialogs.
 * **Live System Monitor:** Real-time menu bar and dashboard monitor for CPU, memory pressure, battery, network, and disk usage.
 * **Mac Checkup:** Flags sustained CPU load, high memory pressure, low storage, and high reported CPU temperature. Apple’s on-device model can explain measured findings when available; it never chooses or runs cleanup actions.
 * **Low Storage Alerts:** Optional threshold notifications while Widmut is running.
@@ -77,7 +78,7 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 | **Speed Up** | Preview and run supported system maintenance routines |
 | **Storage** | Folder-by-folder space visualizer, safe review actions, Finder reveals, and clear Trash/free-space feedback |
 | <a id="ai-models"></a>**AI Models** | Inspect Apple Intelligence, Ollama, and LM Studio models; see memory and disk use; unload or remove with explicit confirmation |
-| **Privacy** | Review the system preferences Widmut can change, with an undo journal |
+| **Privacy** | Review Finder, Dock, typing, and privacy preferences Widmut can change, with an undo journal |
 | **Activity** | Searchable audit trail of actions, scheduled cache cleanup, and observed free-space changes |
 | **Settings** | Protected paths, optional low-storage notifications, scheduled package-cache cleanup, login behavior, and menu bar controls |
 | **Menu Bar Tray** | Discreet, lightweight status monitor with quick actions right from your menu bar |
@@ -122,6 +123,8 @@ Download `Widmut.dmg` from [GitHub Releases](https://github.com/VedasarathiV/wid
 Widmut reads Ollama and LM Studio through their local services on this Mac. It does not send model names, paths, or model data to a remote service. LM Studio must have its local server running; its downloaded model folders can be moved to the Trash only when Widmut can match the listed model to the selected models folder. Ollama removal uses Ollama’s local delete API and is permanent. A confirmation names the selected model and action.
 
 Apple Intelligence assets are owned by macOS. Widmut measures only supported model sets it can identify and asks Apple’s asset service to purge those sets. macOS can reject a request, delay reclaiming the space, or download assets again; Widmut reports the service result and never sends a guessed or empty purge list.
+
+Widmut can prepare a removable configuration profile that requests Apple Intelligence restrictions. You review and install it yourself in System Settings; Widmut does not install profiles or delete protected model files. Apple deprecated the legacy restriction keys in macOS 26.4, and its newer declarative controls require a supervised device, so check the profile result on your macOS version before relying on it. Removing the profile is also confirmed in System Settings.
 
 The Mac Checkup uses fixed measurements for warnings. On macOS 26 or later, when Apple’s on-device Foundation Model is available, it can summarize those findings locally. On earlier macOS versions, or when Apple Intelligence is unavailable, the measured warnings and next steps still work.
 

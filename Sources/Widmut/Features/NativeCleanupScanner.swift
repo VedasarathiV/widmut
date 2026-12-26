@@ -135,7 +135,6 @@ final class NativeCleanupStore: ObservableObject {
     @Published var lastActionSummary: String?
     @Published var lastActionIsError = false
     @Published var scanWarningMessage: String?
-    @Published var diskMetrics = AccurateDiskMetrics.current()
 
     var onBusyChange: ((Bool) -> Void)?
 
@@ -174,7 +173,6 @@ final class NativeCleanupStore: ObservableObject {
             lastActionIsError = false
         }
         progressText = "Scanning System Data, caches, containers & installers…"
-        diskMetrics = AccurateDiskMetrics.current()
         let selectedBeforeScan = selectedURLs
 
         Task.detached(priority: .userInitiated) { [weak self, selectedBeforeScan] in
@@ -201,7 +199,6 @@ final class NativeCleanupStore: ObservableObject {
                 }
                 self.scanning = false
                 self.onBusyChange?(false)
-                self.diskMetrics = AccurateDiskMetrics.current()
                 self.progressText = "Found \(self.totalFoundBytes.bytesText) across \(cats.flatMap(\.items).count) items."
             }
         }
@@ -299,7 +296,6 @@ final class NativeCleanupStore: ObservableObject {
                 self.snapshots = remaining
                 self.cleaning = false
                 self.thinningSnapshots = false
-                self.diskMetrics = AccurateDiskMetrics.current()
                 self.lastActionIsError = finalStatus != 0 || snapshotInventory.failed
                 self.lastActionSummary = finalStatus == 0 && !snapshotInventory.failed
                     ? "macOS completed the snapshot thinning request. Remaining snapshots: \(remaining.count)."

@@ -17,8 +17,9 @@ struct TrayView: View {
                 Text("Widmut").font(.system(size: 14, weight: .semibold))
                 Spacer()
                 if let status = s {
-                    let findings = MacDiagnostics.findings(status: status, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor)
-                    let hasReadings = status.rootDisk != nil || status.cpu != nil || status.memory != nil || monitor.pressure != nil
+                    let findings = MacDiagnostics.findings(status: status, pressure: monitor.pressure,
+                                                           cpuHighFor: monitor.cpuHighFor, diskMetrics: monitor.diskMetrics)
+                    let hasReadings = monitor.diskMetrics.isAvailable || status.cpu != nil || status.memory != nil || monitor.pressure != nil
                     Tag(
                         text: !hasReadings ? "Status incomplete" : findings.isEmpty ? "No active warnings" : "\(findings.count) to review",
                         color: !hasReadings ? Theme.tertiaryText : findings.isEmpty ? Theme.success : findings.contains(where: { $0.severity == .urgent }) ? Theme.danger : Theme.warning
@@ -114,8 +115,7 @@ struct TrayView: View {
     }
 
     private func diskCard(_ s: SystemStatus?) -> some View {
-        let disk = s?.rootDisk
-        let free = disk.map { max(0, $0.total - $0.used) }
+        let disk = monitor.diskMetrics
         return GlowCard(glow: .blue, style: .rim, padding: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -123,11 +123,12 @@ struct TrayView: View {
                     Spacer()
                     Image(systemName: "arrow.up.right").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.secondaryText)
                 }
-                MetricValue(value: free?.metric.value ?? "—", unit: free.map { $0.metric.unit + " free" } ?? "Unavailable",
+                MetricValue(value: disk.isAvailable ? disk.physicalFreeBytes.metric.value : "—",
+                            unit: disk.isAvailable ? disk.physicalFreeBytes.metric.unit + " free" : "Unavailable",
                             dot: 4.5, live: true)
-                if let disk {
-                    DotMeter(value: min(1, max(0, Double(disk.used) / Double(max(disk.total, 1)))), count: 34)
-                    Text("\(disk.used.bytesText) used of \(disk.total.bytesText)").caption()
+                if disk.isAvailable {
+                    DotMeter(value: min(1, max(0, Double(disk.usedBytes) / Double(max(disk.totalBytes, 1)))), count: 34)
+                    Text("\(disk.usedBytes.bytesText) used of \(disk.totalBytes.bytesText)").caption()
                 } else {
                     Text(s == nil ? "Reading the disk…" : "Storage readings unavailable").caption()
                 }

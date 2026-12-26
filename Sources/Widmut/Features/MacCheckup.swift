@@ -29,14 +29,17 @@ enum MacDiagnostics {
         guard let status else { return [] }
         var findings: [MacFinding] = []
 
-        if let disk = status.rootDisk, disk.total > 0 {
-            let physicalFree = diskMetrics.flatMap { $0.isAvailable ? $0.physicalFreeBytes : nil }
-            let free = physicalFree ?? max(0, disk.total - disk.used - max(0, disk.purgeable ?? 0))
-            let freePercent = Double(free) / Double(disk.total)
+        let sharedDisk = diskMetrics.flatMap { $0.isAvailable && $0.totalBytes > 0 ? $0 : nil }
+        let statusDisk = diskMetrics == nil ? status.rootDisk : nil
+        if let total = sharedDisk?.totalBytes ?? statusDisk?.total, total > 0 {
+            let physicalFree = sharedDisk?.physicalFreeBytes
+            let free = physicalFree ?? max(0, (statusDisk?.total ?? total) - (statusDisk?.used ?? 0)
+                                                  - max(0, statusDisk?.purgeable ?? 0))
+            let freePercent = Double(free) / Double(total)
             let amount = physicalFree == nil ? "About \(free.bytesText) is available" : "Physical free space is \(free.bytesText)"
             let purgeable: String
-            if let diskMetrics, diskMetrics.isAvailable, diskMetrics.purgeableBytes > 0 {
-                purgeable = "; \(diskMetrics.purgeableBytes.bytesText) may be reclaimed by macOS"
+            if let sharedDisk, sharedDisk.purgeableBytes > 0 {
+                purgeable = "; \(sharedDisk.purgeableBytes.bytesText) may be reclaimed by macOS"
             } else {
                 purgeable = ""
             }
@@ -94,7 +97,7 @@ struct MacCheckupCard: View {
 
     private var findings: [MacFinding] {
         MacDiagnostics.findings(status: monitor.status, pressure: monitor.pressure, cpuHighFor: monitor.cpuHighFor,
-                                diskMetrics: AccurateDiskMetrics.current())
+                                diskMetrics: monitor.diskMetrics)
     }
 
     var body: some View {
@@ -174,7 +177,7 @@ struct MacCheckupCard: View {
     private var availableReadings: [String] {
         let status = monitor.status
         return [
-            status?.rootDisk == nil ? nil : "storage",
+            monitor.diskMetrics.isAvailable ? "storage" : nil,
             status?.cpu == nil ? nil : "CPU",
             status?.memory == nil && monitor.pressure == nil ? nil : "memory",
             status?.thermal?.cpu_temp == nil ? nil : "temperature"
@@ -184,7 +187,7 @@ struct MacCheckupCard: View {
     private var missingReadings: [String] {
         let status = monitor.status
         return [
-            status?.rootDisk == nil ? "storage" : nil,
+            monitor.diskMetrics.isAvailable ? nil : "storage",
             status?.cpu == nil ? "CPU" : nil,
             status?.memory == nil && monitor.pressure == nil ? "memory" : nil,
             status?.thermal?.cpu_temp == nil ? "temperature" : nil

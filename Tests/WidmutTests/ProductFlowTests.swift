@@ -340,13 +340,25 @@ struct ProductFlowTests {
     @Test func checkupUsesTheSamePhysicalFreeSpaceAsTheOverviewCard() throws {
         let json = #"{"disks":[{"mount":"/","used":220,"total":245,"purgeable":2}]}"#
         let status = try JSONDecoder().decode(SystemStatus.self, from: Data(json.utf8))
-        let metrics = AccurateDiskMetrics(isAvailable: true, totalBytes: 245, physicalFreeBytes: 23,
-                                          availableInclPurgeableBytes: 25, purgeableBytes: 2, usedBytes: 220)
+        let metrics = AccurateDiskMetrics(isAvailable: true, totalBytes: 250, physicalFreeBytes: 23,
+                                          availableInclPurgeableBytes: 25, purgeableBytes: 2, usedBytes: 225)
         let finding = MacDiagnostics.findings(status: status, pressure: .normal, cpuHighFor: 0,
                                               diskMetrics: metrics).first
 
         #expect(finding?.detail.contains("Physical free space is 23 bytes") == true)
         #expect(finding?.detail.contains("2 bytes may be reclaimed by macOS") == true)
+        #expect(finding?.id == "storage-low")
+    }
+
+    @Test func checkupDoesNotFallBackToMolesDiskTotalWhenSharedPhysicalReadingIsUnavailable() throws {
+        let json = #"{"disks":[{"mount":"/","used":221,"total":245,"purgeable":2}],"cpu":{"usage":22}}"#
+        let status = try JSONDecoder().decode(SystemStatus.self, from: Data(json.utf8))
+        let unavailable = AccurateDiskMetrics(isAvailable: false, totalBytes: 0, physicalFreeBytes: 0,
+                                              availableInclPurgeableBytes: 0, purgeableBytes: 0, usedBytes: 0)
+        let findings = MacDiagnostics.findings(status: status, pressure: .normal, cpuHighFor: 0,
+                                               diskMetrics: unavailable)
+
+        #expect(!findings.contains(where: { $0.id.hasPrefix("storage-") }))
     }
 
     @Test func checkupDoesNotRaiseWarningsForNormalSnapshot() throws {

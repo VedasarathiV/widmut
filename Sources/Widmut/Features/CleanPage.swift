@@ -4,6 +4,7 @@ import SwiftUI
 struct CleanPage: View {
     @EnvironmentObject private var model: AppModel
     @ObservedObject var scan: Scan<SectionReport>
+    @ObservedObject var monitor: StatusMonitor
     @ViewState private var confirmTrash: ConfirmAction?
     @ViewState private var confirmThinSnapshots: ConfirmAction?
 
@@ -22,11 +23,11 @@ struct CleanPage: View {
                             Text(store.scanning ? "Scanning System Data & Caches…" : "System Data & Cleanup Explorer")
                                 .font(.system(size: 16, weight: .semibold))
                             HStack(spacing: 14) {
-                                if store.diskMetrics.isAvailable {
-                                    Label("Physical free: \(store.diskMetrics.physicalFreeBytes.bytesText)", systemImage: "internaldrive")
+                                if monitor.diskMetrics.isAvailable {
+                                    Label("Physical free: \(monitor.diskMetrics.physicalFreeBytes.bytesText)", systemImage: "internaldrive")
                                         .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.secondaryText)
-                                    if store.diskMetrics.purgeableBytes > 0 {
-                                        Text("•  Purgeable: \(store.diskMetrics.purgeableBytes.bytesText)")
+                                    if monitor.diskMetrics.purgeableBytes > 0 {
+                                        Text("•  Purgeable: \(monitor.diskMetrics.purgeableBytes.bytesText)")
                                             .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
                                     }
                                 } else {
@@ -249,7 +250,6 @@ struct CleanPage: View {
             }
         }
         .onAppear {
-            store.diskMetrics = AccurateDiskMetrics.current()
             if store.categories.isEmpty && !store.scanning {
                 store.scanAll()
             }

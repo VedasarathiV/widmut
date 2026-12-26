@@ -50,9 +50,9 @@ struct SpaceRecoveryPage: View {
     }
 
     private var storageSnapshot: some View {
-        let disk = monitor.status?.rootDisk
-        let free = disk.map { max(0, $0.total - $0.used) }
-        let used = disk.map { min(max(Double($0.used) / Double(max($0.total, 1)), 0), 1) } ?? 0
+        let disk = monitor.diskMetrics
+        let used = disk.isAvailable
+            ? min(max(Double(disk.usedBytes) / Double(max(disk.totalBytes, 1)), 0), 1) : 0
 
         return GlowCard(glow: .blue, style: .rim, padding: 22) {
             VStack(alignment: .leading, spacing: 14) {
@@ -76,22 +76,24 @@ struct SpaceRecoveryPage: View {
                     Spacer(minLength: 8)
                     VStack(alignment: .trailing, spacing: 4) {
                         Text("Mac free space").caption()
-                        if let free, let disk {
-                            MetricValue(value: free.metric.value, unit: free.metric.unit, dot: 4)
-                            Text("of \(disk.total.bytesText)").caption()
+                        if disk.isAvailable {
+                            MetricValue(value: disk.physicalFreeBytes.metric.value,
+                                        unit: disk.physicalFreeBytes.metric.unit, dot: 4)
+                            Text("of \(disk.totalBytes.bytesText)").caption()
                         } else {
-                            Text("Checking…").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.secondaryText)
-                                .shimmer(true)
+                            Text("Storage reading unavailable")
+                                .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.tertiaryText)
                         }
                     }
                     .frame(minWidth: 120, alignment: .trailing)
                 }
-                if let disk {
-                    DotMeter(value: used, count: 56, color: free.map { Double($0) / Double(max(disk.total, 1)) <= 0.10 ? Theme.danger : Glow.blue.color } ?? Glow.blue.color)
+                if disk.isAvailable {
+                    DotMeter(value: used, count: 56,
+                             color: Double(disk.physicalFreeBytes) / Double(max(disk.totalBytes, 1)) <= 0.10 ? Theme.danger : Glow.blue.color)
                     HStack {
-                        Text("\(disk.used.bytesText) used").caption()
+                        Text("\(disk.usedBytes.bytesText) used").caption()
                         Spacer()
-                        Text("\(disk.total.bytesText) total").caption()
+                        Text("\(disk.totalBytes.bytesText) total").caption()
                     }
                 }
             }

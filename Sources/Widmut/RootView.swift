@@ -69,6 +69,7 @@ struct RootView: View {
         .confirmation($weeklySetupConfirm)
         .onAppear { [weak model] in
             guard let model else { return }
+            model.status.acquire("main-window")
             model.openPage = { [weak model] page in
                 guard let model else { return }
                 model.page = page
@@ -78,6 +79,7 @@ struct RootView: View {
             }
             prepareWeeklyScheduleSetup(for: model)
         }
+        .onDisappear { model.status.release("main-window") }
     }
 
     private func prepareWeeklyScheduleSetup(for model: AppModel) {
@@ -116,7 +118,7 @@ struct RootView: View {
         switch model.page {
         case .overview: OverviewPage(monitor: model.status)
         case .recovery: SpaceRecoveryPage(monitor: model.status, clean: model.clean, map: model.diskMap, apps: model.apps)
-        case .cleanup: CleanPage(scan: model.clean)
+        case .cleanup: CleanPage(scan: model.clean, monitor: model.status)
         case .uninstall: UninstallPage(catalog: model.apps, packages: model.packages, leftovers: model.leftovers)
         case .devtools: DevHubPage(store: model.devHub)
         case .optimize: OptimizePage(scan: model.optimize)
