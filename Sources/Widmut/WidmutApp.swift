@@ -24,11 +24,11 @@ struct WidmutApp: App {
                         }
                     }
                 }
-                .frame(minWidth: 1080, minHeight: 700)
+                .frame(minWidth: 1160, minHeight: 720)
                 .preferredColorScheme(.dark)
         }
         .windowStyle(.hiddenTitleBar)
-        .defaultSize(width: 1280, height: 820)
+        .defaultSize(width: 1420, height: 900)
         .commands {
             CommandGroup(replacing: .newItem) {}
             // The stock About panel only shows the copyright, so the developer credit is set here.

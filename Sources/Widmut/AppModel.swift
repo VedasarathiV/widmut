@@ -1,7 +1,35 @@
 import SwiftUI
 
+enum PageSection: String, CaseIterable, Identifiable {
+    case home = "Your Mac"
+    case space = "Space & files"
+    case cleanup = "Cleanup & apps"
+    case developer = "Developer & AI"
+    case system = "System"
+    case safety = "Privacy & history"
+    case settings = "Preferences"
+
+    var id: String { rawValue }
+
+    var pages: [Page] {
+        switch self {
+        case .home: [.overview]
+        case .space: [.recovery, .storage, .duplicates]
+        case .cleanup: [.cleanup, .uninstall]
+        case .developer: [.devtools, .models]
+        case .system: [.optimize, .power, .network]
+        case .safety: [.privacy, .activity]
+        case .settings: [.settings]
+        }
+    }
+
+    static func section(for page: Page) -> PageSection {
+        allCases.first { $0.pages.contains(page) } ?? .home
+    }
+}
+
 enum Page: String, CaseIterable, Identifiable {
-    case overview, recovery, cleanup, uninstall, optimize, storage, models, privacy, activity, settings
+    case overview, recovery, cleanup, uninstall, devtools, optimize, storage, duplicates, power, network, models, privacy, activity, settings
 
     var id: String { rawValue }
 
@@ -11,10 +39,14 @@ enum Page: String, CaseIterable, Identifiable {
         case .recovery: "Free Up Space"
         case .cleanup: "Cleanup"
         case .uninstall: "Uninstaller"
+        case .devtools: "Dev Hub"
         case .optimize: "Speed Up"
         case .storage: "Storage"
+        case .duplicates: "Duplicates"
+        case .power: "Power & Battery"
+        case .network: "Network & DNS"
         case .models: "AI Models"
-        case .privacy: "Privacy"
+        case .privacy: "Privacy & Security"
         case .activity: "Activity"
         case .settings: "Settings"
         }
@@ -26,8 +58,12 @@ enum Page: String, CaseIterable, Identifiable {
         case .recovery: "externaldrive.badge.plus"
         case .cleanup: "sparkles"
         case .uninstall: "trash"
+        case .devtools: "terminal"
         case .optimize: "bolt"
         case .storage: "square.grid.3x3.square"
+        case .duplicates: "doc.on.doc"
+        case .power: "battery.100.bolt"
+        case .network: "network"
         case .models: "brain.head.profile"
         case .privacy: "hand.raised"
         case .activity: "clock.arrow.circlepath"
@@ -37,12 +73,11 @@ enum Page: String, CaseIterable, Identifiable {
 
     var glow: Glow {
         switch self {
-        case .overview, .activity, .models: .violet
-        case .recovery: .blue
+        case .overview, .activity, .models, .duplicates: .violet
+        case .recovery, .storage, .network: .blue
         case .cleanup: .magenta
-        case .uninstall, .privacy: .ember
+        case .uninstall, .privacy, .devtools, .power: .ember
         case .optimize, .settings: .sage
-        case .storage: .blue
         }
     }
 
@@ -52,10 +87,14 @@ enum Page: String, CaseIterable, Identifiable {
         case .recovery: "A measured plan for making room"
         case .cleanup: "Caches, logs and leftovers of removed apps"
         case .uninstall: "Uninstall apps and Homebrew packages; review leftover files"
+        case .devtools: "Listening localhost ports and .gitignore-verified project build junk"
         case .optimize: "Refresh system caches and services"
         case .storage: "See what takes the space and clean it up"
+        case .duplicates: "Find exact duplicates & consolidate with APFS copy-on-write clones"
+        case .power: "Battery health, Keep Awake (Caffeine), and sleep-drain assertions"
+        case .network: "Live throughput, IP inspector, and 1-click DNS switcher"
         case .models: "Apple Intelligence, Ollama, and LM Studio storage and memory"
-        case .privacy: "See and undo settings Widmut can change"
+        case .privacy: "Security posture audit, system privacy switches, and undo journal"
         case .activity: "Everything Widmut changed, newest first"
         case .settings: "Protection rules, Touch ID, deleted apps"
         }
@@ -64,7 +103,8 @@ enum Page: String, CaseIterable, Identifiable {
     var shortcut: KeyEquivalent {
         let keys: [Page: Character] = [.overview: "1", .cleanup: "2", .uninstall: "3", .optimize: "4",
                                        .storage: "5", .models: "6", .privacy: "7", .activity: "8",
-                                       .recovery: "9", .settings: ","]
+                                       .recovery: "9", .devtools: "d", .duplicates: "u",
+                                       .power: "b", .network: "n", .settings: ","]
         return KeyEquivalent(keys[self] ?? "1")
     }
 }
@@ -93,6 +133,12 @@ final class AppModel: ObservableObject {
     let storageAlerts = StorageAlertMonitor()
     let autoCleanup = AutoCleanupScheduler()
     let leftovers = LeftoverStore()
+    let duplicates = DuplicateStore()
+    let devHub = DevHubStore()
+    let power = PowerBatteryStore()
+    let network = NetworkStore()
+    let proactive = ProactiveMonitor()
+    let nativeClean = NativeCleanupStore()
     /// The privacy switches and their undo history, kept while the app runs.
     let privacy = PrivacyStore()
     /// Offers the leftovers of an app the moment it is deleted.
@@ -105,12 +151,16 @@ final class AppModel: ObservableObject {
         optimize.onBusyChange = { [weak self] in self?.mark(.optimize, $0) }
         leftovers.onBusyChange = { [weak self] in self?.mark(.uninstall, $0) }
         diskMap.onBusyChange = { [weak self] in self?.mark(.storage, $0) }
+        duplicates.onBusyChange = { [weak self] in self?.mark(.duplicates, $0) }
+        devHub.onBusyChange = { [weak self] in self?.mark(.devtools, $0) }
+        nativeClean.onBusyChange = { [weak self] in self?.mark(.cleanup, $0) }
         autoCleanup.onStorageChanged = { [weak self] in self?.storageDidChange() }
         Task { await refreshStale() }
         storageAlerts.start()
         if !Self.reviewMode {
             removals.start()
             autoCleanup.start()
+            proactive.start(appModel: self)
         }
         // A window left open for days still gets fresh results when the user comes back to it.
         NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil,
@@ -155,7 +205,13 @@ final class AppModel: ObservableObject {
             await diskMap.refreshIfStale()
         case .models:
             await localAI.refreshIfStale()
-        case .privacy, .activity, .settings:
+        case .devtools:
+            devHub.refreshPorts()
+        case .power:
+            power.refresh()
+        case .network:
+            network.refresh()
+        case .duplicates, .privacy, .activity, .settings:
             break
         }
     }

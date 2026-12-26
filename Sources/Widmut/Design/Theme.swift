@@ -19,16 +19,19 @@ enum Glow: CaseIterable {
 }
 
 enum Theme {
-    static let background = Color(red: 0.045, green: 0.048, blue: 0.058) // Deep Obsidian (#0B0C0F)
-    static let surface = Color(red: 0.086, green: 0.094, blue: 0.114) // Elevated Slate Card
-    static let hairline = Color.white.opacity(0.08)
-    static let primaryText = Color.white
-    static let secondaryText = Color.white.opacity(0.65)
-    static let tertiaryText = Color.white.opacity(0.40)
+    static let background = Color(red: 0.055, green: 0.063, blue: 0.075)
+    static let sidebar = Color(red: 0.070, green: 0.078, blue: 0.091)
+    static let surface = Color(red: 0.105, green: 0.118, blue: 0.137)
+    static let surfaceRaised = Color(red: 0.135, green: 0.149, blue: 0.169)
+    static let navSelected = Color(red: 0.165, green: 0.174, blue: 0.193)
+    static let hairline = Color.white.opacity(0.075)
+    static let primaryText = Color(red: 0.96, green: 0.97, blue: 0.98)
+    static let secondaryText = Color(red: 0.70, green: 0.73, blue: 0.77)
+    static let tertiaryText = Color(red: 0.47, green: 0.51, blue: 0.56)
     /// Widmut's primary brand accent (matching original alien logo #FA9322)
     static let accent = Color(red: 0.98, green: 0.58, blue: 0.13)
     static let danger = Color(red: 0.95, green: 0.30, blue: 0.35)
-    static let radius: CGFloat = 16
+    static let radius: CGFloat = 18
 }
 
 // MARK: - Modern Pro Card Surface (Replacing blurry glassmorphism)
@@ -39,20 +42,23 @@ struct GlowCard<Content: View>: View {
     var glow: Glow = .graphite
     var style: GlowStyle = .core
     var padding: CGFloat = 20
+    var minHeight: CGFloat? = nil
+    var fillsHeight = false
     var busy = false
     @ViewBuilder var content: Content
 
     var body: some View {
         content
             .padding(padding)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, minHeight: minHeight,
+                   maxHeight: fillsHeight ? .infinity : nil, alignment: .topLeading)
             .background { GlowSurface(glow: glow, style: style, busy: busy) }
             .clipShape(RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
                     .strokeBorder(cardBorder, lineWidth: 1)
             }
-            .shadow(color: Color.black.opacity(0.30), radius: 10, y: 4)
+            .shadow(color: Color.black.opacity(0.18), radius: 12, y: 5)
             .accessibilityElement(children: .contain)
             .reveal()
     }
@@ -90,12 +96,12 @@ struct GlowSurface: View {
 
     var body: some View {
         ZStack {
-            // Clean elevated solid/semi-translucent slate background
+            // Quiet solid surfaces keep text legible and cards easy to scan.
             Theme.surface
 
             // Subtle top highlight sheen (replaces heavy glassmorphism blur)
             LinearGradient(
-                colors: [Color.white.opacity(0.04), Color.clear],
+                colors: [Color.white.opacity(0.025), Color.clear],
                 startPoint: .top,
                 endPoint: .center
             )
@@ -104,14 +110,14 @@ struct GlowSurface: View {
             case .rim:
                 // Subtle top edge ambient accent
                 LinearGradient(
-                    colors: [glow.color.opacity(lit ? 0.12 : 0.05), Color.clear],
+                    colors: [glow.color.opacity(lit ? 0.075 : 0.035), Color.clear],
                     startPoint: .top,
                     endPoint: .center
                 )
             case .core:
                 // Gentle ambient core glow
                 LinearGradient(
-                    colors: [glow.color.opacity(lit ? 0.06 : 0.02), Color.clear],
+                    colors: [glow.color.opacity(lit ? 0.045 : 0.018), Color.clear],
                     startPoint: .topLeading,
                     endPoint: .center
                 )
@@ -121,7 +127,7 @@ struct GlowSurface: View {
 
             if busy {
                 RoundedRectangle(cornerRadius: Theme.radius, style: .continuous)
-                    .stroke(glow.color.opacity(pulse ? 0.6 : 0.15), lineWidth: 1.5)
+                    .stroke(glow.color.opacity(pulse ? 0.42 : 0.13), lineWidth: 1.25)
             }
         }
         .onAppear {
@@ -143,7 +149,7 @@ struct DotGrid: View {
     private static let tile: NSImage = {
         let spacing: CGFloat = 20, dot: CGFloat = 1.2
         return NSImage(size: NSSize(width: spacing, height: spacing), flipped: false) { _ in
-            NSColor.white.withAlphaComponent(0.035).setFill()
+            NSColor.white.withAlphaComponent(0.018).setFill()
             NSBezierPath(ovalIn: NSRect(x: spacing / 2, y: spacing / 2, width: dot, height: dot)).fill()
             return true
         }
@@ -163,7 +169,7 @@ struct AmbientBackground: View {
             Theme.background
             // Very soft, refined micro-lighting
             Circle()
-                .fill(RadialGradient(colors: [tint.color.opacity(0.08), Color.clear],
+                .fill(RadialGradient(colors: [tint.color.opacity(0.055), Color.clear],
                                      center: .center, startRadius: 0, endRadius: 360))
                 .frame(width: 720, height: 720)
                 .offset(x: 320, y: -240)

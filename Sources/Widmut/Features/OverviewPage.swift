@@ -17,6 +17,9 @@ final class StatusMonitor: ObservableObject {
     private var startedAt = Date()
     private var cpuHighSince: Date?
 
+    /// True only after the current stream has produced data. A cached reading is never labelled live.
+    var isLive: Bool { task != nil && failed == nil && (checkedAt.map { $0 >= startedAt } ?? false) }
+
     func start() {
         guard task == nil else { return }
         startedAt = Date()
@@ -126,28 +129,51 @@ struct OverviewPage: View {
 
     var body: some View {
         let s = monitor.status
-        VStack(spacing: 18) {
+        VStack(alignment: .leading, spacing: 18) {
             if !welcomeDismissed && !AppModel.reviewMode { welcomeCard.unredacted() }
 
-            HStack(spacing: 18) {
-                diskCard(s).frame(maxWidth: .infinity)
-                healthCard(s).frame(width: 330)
+            HStack(alignment: .top, spacing: 14) {
+                diskCard(s)
+                    .frame(maxWidth: .infinity)
+                healthCard(s)
+                    .frame(width: 270)
             }
-            .frame(height: 250)
+
+            if !model.proactive.alerts.isEmpty {
+                VStack(spacing: 8) {
+                    ForEach(model.proactive.alerts) { alert in
+                        GlowCard(glow: alert.isWarning ? .ember : .sage, style: .rim, padding: 14) {
+                            HStack(spacing: 12) {
+                                Image(systemName: alert.symbol)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .foregroundStyle(alert.isWarning ? Theme.accent : Glow.sage.color)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(alert.title).font(.system(size: 13.5, weight: .semibold))
+                                    Text(alert.detail).font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
+                                }
+                                Spacer()
+                                Button("Review") { model.page = alert.targetPage }.buttonStyle(.pill)
+                                CircleIconButton(symbol: "xmark", help: "Dismiss alert") {
+                                    model.proactive.dismiss(alert.id)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             MacCheckupCard(monitor: monitor)
 
-            HStack(spacing: 18) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 14)], alignment: .leading, spacing: 14) {
                 cpuCard(s)
                 memoryCard(s)
                 batteryCard(s)
                 networkCard
             }
-            .frame(height: 210)
 
-            HStack(spacing: 18) {
+            HStack(alignment: .top, spacing: 14) {
                 processesCard(s).frame(maxWidth: .infinity)
-                VStack(spacing: 8) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
                     ScanQuickAction(title: "Caches and logs", scan: model.clean, glow: .magenta, bytes: \.total, liveBytes: \.bytes) {
                         model.page = .cleanup
                     }
@@ -158,9 +184,8 @@ struct OverviewPage: View {
                         model.settingsScrollTarget = "settings.scheduledCleanup"
                     }
                 }
-                .frame(width: 330)
+                .frame(maxWidth: .infinity)
             }
-            .frame(height: 380)
         }
         .redacted(reason: s == nil && monitor.failed == nil ? .placeholder : [])
         .overlay {
@@ -175,30 +200,30 @@ struct OverviewPage: View {
     }
 
     private func diskCard(_ s: SystemStatus?) -> some View {
-        let disk = s?.rootDisk
-        let free = max(0, (disk?.total ?? 0) - (disk?.used ?? 0))
-        let used = disk.map { min(max(Double($0.used) / Double(max($0.total, 1)), 0), 1) } ?? 0
-        let freePercent = disk.map { Int((100 * Double(free) / Double(max($0.total, 1))).rounded()) } ?? 0
-        let low = disk != nil && freePercent <= 10
-        let tight = disk != nil && freePercent <= 20
+        let metrics = AccurateDiskMetrics.current()
+        let total = max(metrics.totalBytes, 1)
+        let free = metrics.physicalFreeBytes
+        let used = min(max(Double(metrics.usedBytes) / Double(total), 0), 1)
+        let freePercent = Int((100 * Double(free) / Double(total)).rounded())
+        let low = freePercent <= 10
+        let tight = freePercent <= 20
         let stateColor = low ? Theme.danger : tight ? Color.orange : Glow.blue.color
-        let stateTitle = disk == nil ? "Checking" : low ? "Almost full" : tight ? "Getting tight" : "Room to work"
-        let stateDetail = low
-            ? "Only \(freePercent)% available. Review large folders and safe cleanup options."
-            : tight ? "\(freePercent)% available. See which folders are using the most space."
-                    : "Explore folders and choose what you want to review."
+        let stateTitle = low ? "Almost full" : tight ? "Getting tight" : "Room to work"
+        let stateDetail = metrics.purgeableBytes > 10_000_000
+            ? "\(freePercent)% physical free • +\(metrics.purgeableBytes.bytesText) macOS purgeable"
+            : "\(freePercent)% physical free of \(metrics.totalBytes.bytesText)"
 
         return Button {
-            withAnimation(Motion.page) { model.page = .storage }
+            withAnimation(Motion.page) { model.page = .cleanup }
         } label: {
-            GlowCard(glow: low ? .ember : .blue, style: .rim) {
+            GlowCard(glow: low ? .ember : .blue, style: .rim, minHeight: 218) {
                 VStack(alignment: .leading) {
                     HStack {
                         Text("Storage").cardTitle()
                         Spacer()
                         Tag(text: stateTitle, color: stateColor)
-                        if let p = disk?.purgeable, p > 0 {
-                            Tag(text: "\(p.bytesText) purgeable")
+                        if metrics.purgeableBytes > 0 {
+                            Tag(text: "\(metrics.purgeableBytes.bytesText) purgeable")
                                 .help("macOS can reclaim this space when needed. Purgeable space may overlap with available storage.")
                         }
                     }
@@ -208,9 +233,9 @@ struct OverviewPage: View {
                     Spacer()
                     DotMeter(value: used, count: 48, color: stateColor)
                     HStack {
-                        Text("\(disk?.used.bytesText ?? "–") used").caption()
+                        Text("\(metrics.usedBytes.bytesText) used").caption()
                         Spacer()
-                        Text("\(disk?.total.bytesText ?? "–") total").caption()
+                        Text("\(metrics.totalBytes.bytesText) total").caption()
                     }
                     HStack {
                         Spacer()
@@ -222,31 +247,25 @@ struct OverviewPage: View {
         }
         .buttonStyle(.plain)
         .hoverLift()
-        .accessibilityLabel("Storage: \(free.bytesText) free of \(disk?.total.bytesText ?? "unknown total")")
+        .accessibilityLabel("Storage: \(free.bytesText) free of \(metrics.totalBytes.bytesText)")
         .accessibilityHint("Opens the storage map and cleanup suggestions")
     }
 
     private var welcomeCard: some View {
         GlowCard(glow: .ember, style: .rim, padding: 16) {
-            HStack(spacing: 13) {
-                Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .semibold)).foregroundStyle(Theme.accent)
-                    .frame(width: 38, height: 38)
+            HStack(spacing: 12) {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 17, weight: .semibold)).foregroundStyle(Theme.accent)
+                    .frame(width: 36, height: 36)
                     .background(Circle().fill(Theme.accent.opacity(0.12)))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Welcome to Widmut").font(.system(size: 13.5, weight: .semibold))
-                    Text("Start with a read-only space plan, preview cleanup, or review local AI models. Widmut shows what each action changes before you decide.")
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("A clearer view of your Mac").font(.system(size: 13, weight: .semibold))
+                    Text("Start with a read-only space plan. You stay in control of every change.")
                         .font(.system(size: 11.5)).foregroundStyle(Theme.secondaryText)
-                        .lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 8)
-                Button("Free up space") { openFirstRunPage(.recovery) }
+                Spacer()
+                Button { openFirstRunPage(.recovery) } label: { Label("Make a space plan", systemImage: "arrow.right") }
                     .buttonStyle(.pill)
-                Button("Preview cleanup") { openFirstRunPage(.cleanup) }
-                    .buttonStyle(.pillSecondary)
-                Button("AI models") { openFirstRunPage(.models) }
-                    .buttonStyle(.pillSecondary)
                 CircleIconButton(symbol: "xmark", help: "Dismiss welcome") {
                     withAnimation(Motion.quick) { welcomeDismissed = true }
                 }
@@ -263,7 +282,7 @@ struct OverviewPage: View {
 
     private func healthCard(_ s: SystemStatus?) -> some View {
         let score = s?.health_score ?? 0
-        return GlowCard(glow: .sage, style: .core) {
+        return GlowCard(glow: .sage, style: .core, minHeight: 218) {
             VStack(alignment: .leading) {
                 Text("Health score").cardTitle()
                 ZStack(alignment: .bottom) {
@@ -282,43 +301,38 @@ struct OverviewPage: View {
     }
 
     private func cpuCard(_ s: SystemStatus?) -> some View {
-        GlowCard(glow: .violet, style: .core, padding: 18) {
+        GlowCard(glow: .violet, style: .core, padding: 16, minHeight: 158) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack { Text("CPU").cardTitle(); Spacer(); Text(s?.hardware?.cpu_model ?? "").caption().lineLimit(1) }
-                    .frame(height: 24)
                 MetricValue(value: String(format: "%.0f", s?.cpu?.usage ?? 0), unit: "%", dot: 4.5, live: true)
                 BarSpark(values: s?.cpu?.per_core ?? [], color: .white, maxValue: 100)
-                    .frame(height: 34)
+                    .frame(height: 28)
                 Text("Load \(String(format: "%.2f", s?.cpu?.load1 ?? 0)) · \(s?.procs ?? 0) procs").caption()
-                Spacer(minLength: 0)
             }
         }
     }
 
     private func memoryCard(_ s: SystemStatus?) -> some View {
         let m = s?.memory
-        return GlowCard(glow: .magenta, style: .rim, padding: 18) {
+        return GlowCard(glow: .magenta, style: .rim, padding: 16, minHeight: 158) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("Memory").cardTitle()
                     Spacer()
                     if let p = monitor.pressure, p != .normal { Tag(text: "Pressure \(p.label.lowercased())", color: p.color) }
                 }
-                .frame(height: 24)
                 MetricValue(value: String(format: "%.0f", m?.used_percent ?? 0), unit: "%", dot: 4.5, live: true)
                 DotMeter(value: (m?.used_percent ?? 0) / 100, count: 22)
                 Text("\(m?.used.bytesText ?? "–") of \(m?.total.bytesText ?? "–")").caption()
-                Spacer(minLength: 0)
             }
         }
     }
 
     private func batteryCard(_ s: SystemStatus?) -> some View {
         let b = s?.batteries?.first
-        return GlowCard(glow: .ember, style: .core, padding: 18) {
+        return GlowCard(glow: .ember, style: .core, padding: 16, minHeight: 158) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack { Text("Battery").cardTitle(); Spacer(); if let st = b?.status { Tag(text: st) } }
-                    .frame(height: 24)
                 if let b {
                     MetricValue(value: String(format: "%.0f", b.percent ?? 0), unit: "%", dot: 4.5, live: true)
                     Text([b.health, b.cycle_count.map { "\($0) cycles" }].compactMap { $0 }.joined(separator: " · ")).caption()
@@ -328,7 +342,6 @@ struct OverviewPage: View {
                     Text(s == nil ? "–" : "No battery, on power").caption()
                 }
                 if let w = s?.thermal?.system_power, w > 0 { Text(String(format: "Drawing %.1f W", w)).caption() }
-                Spacer(minLength: 0)
             }
         }
     }
@@ -337,15 +350,14 @@ struct OverviewPage: View {
         let s = monitor.status
         let rx = (s?.network ?? []).compactMap(\.rx_rate_mbs).reduce(0, +)
         let tx = (s?.network ?? []).compactMap(\.tx_rate_mbs).reduce(0, +)
-        return GlowCard(glow: .graphite, style: .core, padding: 18) {
+        return GlowCard(glow: .graphite, style: .core, padding: 16, minHeight: 158) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Network").cardTitle().frame(height: 24)
+                Text("Network").cardTitle()
                 MetricValue(value: String(format: "%.1f", rx), unit: "MB/s in", dot: 4.5, live: true)
                 // A floor of 1 MB/s keeps an idle line flat instead of blowing tiny noise up to full height.
                 BarSpark(values: monitor.rxHistory, color: Theme.accent, maxValue: max(monitor.rxHistory.max() ?? 0, 1))
-                    .frame(height: 34)
+                    .frame(height: 28)
                 Text(String(format: "%.2f MB/s out", tx)).caption()
-                Spacer(minLength: 0)
             }
         }
     }
@@ -368,7 +380,6 @@ struct OverviewPage: View {
                     }
                     .accessibilityElement(children: .combine)
                 }
-                Spacer(minLength: 0)
             }
         }
     }

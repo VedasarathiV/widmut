@@ -5,6 +5,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-14.0}"
 OUT="${1:-build}"
 mkdir -p "$OUT"
 touch "$OUT/.metadata_never_index"

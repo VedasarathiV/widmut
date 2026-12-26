@@ -563,8 +563,8 @@ struct EmptyState: View {
                 Circle().strokeBorder(glow.color.opacity(0.26), lineWidth: 1).padding(3)
                 Image(systemName: symbol).font(.system(size: 25, weight: .regular)).foregroundStyle(glow.color)
             }
-            .frame(width: 62, height: 62)
-            .shadow(color: glow.color.opacity(0.16), radius: 12)
+            .frame(width: 54, height: 54)
+            .shadow(color: glow.color.opacity(0.12), radius: 9)
             .accessibilityHidden(true)
             Text(text).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.90))
             if !detail.isEmpty {
@@ -576,7 +576,7 @@ struct EmptyState: View {
         }
         .multilineTextAlignment(.center)
         .foregroundStyle(Theme.secondaryText)
-        .frame(maxWidth: .infinity, minHeight: 220)
+        .frame(maxWidth: .infinity, minHeight: 156)
         .transition(.blurFade)
     }
 }
