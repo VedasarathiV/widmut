@@ -52,6 +52,36 @@ struct NewModulesTests {
         #expect(store.selectedURLs.isEmpty)
     }
 
+    @Test @MainActor func cleanupKeepsPartialMeasurementsExplicitAndSelectable() {
+        let partial = CleanableFileEntry(
+            url: URL(fileURLWithPath: "/tmp/widmut-partial-folder"), name: "Partly readable",
+            sizeBytes: 2_000, modifiedAt: Date(), isDirectory: true, isPartialMeasurement: true
+        )
+        let store = NativeCleanupStore()
+        store.categories = [NativeCleanupCategory(kind: .developer, items: [partial])]
+
+        #expect(store.hasPartialMeasurements)
+        #expect(store.totalFoundBytes == 2_000)
+        store.toggle(partial.url)
+        #expect(store.selectedHasPartialMeasurements)
+        #expect(store.selectedBytes == 2_000)
+    }
+
+    @Test @MainActor func appInventoryDeduplicatesSamePathButKeepsDistinctCopies() {
+        func app(_ path: String, _ size: String?) -> InstalledApp {
+            .init(name: "Editor", bundle_id: "example.app", source: nil,
+                  uninstall_name: "Editor", path: path, size: size)
+        }
+        let result = AppCatalog.deduplicated([
+            app("/Applications/Editor.app", "1GB"),
+            app("/Applications/Editor.app/", "1.1GB"),
+            app("/Users/test/Applications/Editor.app", "900MB"),
+        ])
+
+        #expect(result.count == 2)
+        #expect(result.first(where: { $0.path.hasPrefix("/Applications/") })?.bytes == 1_100_000_000)
+    }
+
     @Test func featureAccentsShareOneBrandColor() {
         #expect(Glow.allCases.allSatisfy { $0.color == Theme.accent })
     }
@@ -88,6 +118,22 @@ struct NewModulesTests {
         #expect(controlCenter.isSystemOwned)
         #expect(rapportd.isSystemOwned)
         #expect(!userService.isSystemOwned)
+    }
+
+    @Test func developerHubCoalescesIPv4AndIPv6SocketsIntoOneProcessAction() {
+        let sockets = [
+            ListeningPort(pid: 47_740, processName: "postgres", port: 5432, address: "127.0.0.1",
+                          commandPath: "/opt/homebrew/bin/postgres", processIdentity: nil),
+            ListeningPort(pid: 47_740, processName: "postgres", port: 5432, address: "[::1]",
+                          commandPath: "/opt/homebrew/bin/postgres", processIdentity: nil),
+            ListeningPort(pid: 47_756, processName: "redis-server", port: 6379, address: "127.0.0.1",
+                          commandPath: "/opt/homebrew/bin/redis-server", processIdentity: nil),
+        ]
+
+        let grouped = ListeningPortInventory.coalescingSockets(sockets)
+        #expect(grouped.count == 2)
+        #expect(grouped.first(where: { $0.port == 5432 })?.addresses == ["127.0.0.1", "[::1]"])
+        #expect(grouped.first(where: { $0.port == 5432 })?.id == "47740:5432")
     }
 
     @Test func duplicateAPFSProbeReadsInodeAndSize() throws {

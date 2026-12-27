@@ -7,11 +7,28 @@ struct ListeningPort: Identifiable, Hashable, Sendable {
     let pid: Int32
     let processName: String
     let port: Int
-    let address: String
+    let addresses: [String]
     let commandPath: String
     let processIdentity: ProcessIdentity?
 
-    var id: String { "\(pid):\(port):\(address)" }
+    init(pid: Int32, processName: String, port: Int, address: String,
+         commandPath: String, processIdentity: ProcessIdentity?) {
+        self.init(pid: pid, processName: processName, port: port, addresses: [address],
+                  commandPath: commandPath, processIdentity: processIdentity)
+    }
+
+    init(pid: Int32, processName: String, port: Int, addresses: [String],
+         commandPath: String, processIdentity: ProcessIdentity?) {
+        self.pid = pid
+        self.processName = processName
+        self.port = port
+        self.addresses = Array(Set(addresses)).sorted()
+        self.commandPath = commandPath
+        self.processIdentity = processIdentity
+    }
+
+    var id: String { "\(pid):\(port)" }
+    var address: String { addresses.joined(separator: ", ") }
     var isSystemOwned: Bool {
         pid < 500 || processName == "launchd" || processName == "ControlCenter" || processName == "rapportd"
             || processIdentity?.isAppleSystemExecutable == true
@@ -88,15 +105,44 @@ final class DevHubStore: ObservableObject {
             error = "Could not stop \(entry.processName) (PID \(pid)): \(String(cString: strerror(err)))"
             return
         }
+
         statusIsWarning = false
-        statusMessage = "Sent a normal stop signal to \(entry.processName) on :\(entry.port). Checking whether it exits…"
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            self.statusMessage = identity.isCurrent
-                ? "Stop signal sent to \(entry.processName), but it is still running. It may be handling active work."
-                : "\(entry.processName) stopped."
-            self.statusIsWarning = identity.isCurrent
-            refreshPorts()
+        statusMessage = "Asked \(entry.processName) to stop. Checking whether :\(entry.port) is actually clear…"
+        loadingPorts = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let deadline = Date().addingTimeInterval(2.5)
+            while identity.isCurrent && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(200))
+            }
+            let inventory = Self.queryListeningPorts()
+            let oldProcessStillRuns = identity.isCurrent
+            let sameProcessStillListens = inventory.ports.contains {
+                $0.port == entry.port && $0.processIdentity == identity
+            }
+            let remainingOwners = inventory.ports.filter { $0.port == entry.port }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.ports = inventory.ports
+                self.portsError = inventory.error
+                self.loadingPorts = false
+                if sameProcessStillListens {
+                    self.statusMessage = "\(entry.processName) (PID \(pid)) is still running; its :\(entry.port) listener remains. It may be handling work or ignoring the normal stop request."
+                    self.statusIsWarning = true
+                } else if !remainingOwners.isEmpty {
+                    let owners = Set(remainingOwners.map { "\($0.processName) (PID \($0.pid))" }).sorted().joined(separator: ", ")
+                    self.statusMessage = "\(entry.processName) stopped, but :\(entry.port) is still listening through \(owners). A supervisor may have restarted the service."
+                    self.statusIsWarning = true
+                } else if inventory.error != nil {
+                    self.statusMessage = "The stop request was sent, but Widmut couldn’t verify whether :\(entry.port) is clear. Refresh the port list."
+                    self.statusIsWarning = true
+                } else if oldProcessStillRuns {
+                    self.statusMessage = "Port :\(entry.port) is clear. \(entry.processName) is still running but no longer listens there."
+                    self.statusIsWarning = false
+                } else {
+                    self.statusMessage = "\(entry.processName) stopped and :\(entry.port) is now clear."
+                    self.statusIsWarning = false
+                }
+            }
         }
     }
 
@@ -181,8 +227,7 @@ final class DevHubStore: ObservableObject {
         }
         let diagnostic = String(data: errorData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
-        var results: [ListeningPort] = []
-        var seen = Set<String>()
+        var socketEntries: [ListeningPort] = []
         var currentPID: Int32 = 0
         var currentCmd = ""
 
@@ -200,11 +245,8 @@ final class DevHubStore: ObservableObject {
                 guard currentPID > 0, let colon = val.lastIndex(of: ":"),
                       let port = Int(val[val.index(after: colon)...]) else { continue }
                 let host = String(val[..<colon])
-                let key = "\(currentPID):\(port):\(host)"
-                guard !seen.contains(key) else { continue }
-                seen.insert(key)
                 let identity = ProcessIdentity.capture(pid: currentPID, expectedName: currentCmd)
-                results.append(ListeningPort(
+                socketEntries.append(ListeningPort(
                     pid: currentPID,
                     processName: currentCmd.isEmpty ? "PID \(currentPID)" : currentCmd,
                     port: port,
@@ -223,7 +265,10 @@ final class DevHubStore: ObservableObject {
             let detail = diagnostic.isEmpty ? "lsof exited with status \(p.terminationStatus)." : diagnostic
             scanError = "Listening-port scan may be incomplete: \(detail)"
         }
-        return ListeningPortInventory(ports: results.sorted { $0.port < $1.port }, error: scanError)
+        return ListeningPortInventory(
+            ports: ListeningPortInventory.coalescingSockets(socketEntries),
+            error: scanError
+        )
     }
 
     private nonisolated static func findProjectJunk(in root: URL) -> [ProjectJunkItem] {
@@ -375,7 +420,7 @@ struct DevHubPage: View {
                                         Button("Stop") {
                                             confirmStopPort = ConfirmAction(
                                                 title: "Stop \(entry.processName)?",
-                                                message: "This sends a normal quit signal to PID \(entry.pid), which is listening on \(entry.address):\(entry.port). Any work handled by this process may be interrupted.",
+                                                message: "This sends one normal stop signal to PID \(entry.pid), which owns \(entry.address) on port :\(entry.port). All of its listening addresses for that port are shown together. Work handled by this process may be interrupted; Widmut will check whether the port actually closes or is restarted.",
                                                 button: "Stop Process"
                                             ) { store.killPort(entry) }
                                         }

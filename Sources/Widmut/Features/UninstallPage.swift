@@ -13,7 +13,7 @@ final class AppCatalog: ObservableObject {
 
     init() {
         if let saved = ResultCache.load(Self.cacheKey), let list = try? Mole.decode([InstalledApp].self, from: saved.data) {
-            apps = list
+            apps = Self.deduplicated(list)
             checkedAt = saved.date
         }
     }
@@ -37,12 +37,30 @@ final class AppCatalog: ObservableObject {
         defer { loading = false }
         do {
             let data = try await Mole.capture(["uninstall", "--list"])
-            apps = try Mole.decode([InstalledApp].self, from: data)
+            apps = Self.deduplicated(try Mole.decode([InstalledApp].self, from: data))
             checkedAt = Date()
             ResultCache.save(data, as: Self.cacheKey)
         } catch {
             self.error = error.localizedDescription
         }
+    }
+
+    /// Mole can return the same installed bundle more than once when a path is reached via
+    /// multiple inventory roots. Collapse only the same normalized path; separate app copies
+    /// in different locations remain visible and independently removable.
+    static func deduplicated(_ apps: [InstalledApp]) -> [InstalledApp] {
+        var result: [InstalledApp] = []
+        var indexByPath: [String: Int] = [:]
+        for app in apps {
+            let path = URL(fileURLWithPath: app.path).standardizedFileURL.path
+            if let index = indexByPath[path] {
+                if (result[index].bytes ?? -1) < (app.bytes ?? -1) { result[index] = app }
+            } else {
+                indexByPath[path] = result.count
+                result.append(app)
+            }
+        }
+        return result
     }
 
     func refreshIfStale() async {

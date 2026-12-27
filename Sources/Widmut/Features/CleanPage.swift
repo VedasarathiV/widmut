@@ -12,7 +12,7 @@ struct CleanPage: View {
 
     var body: some View {
         let activeCat = store.categories.first { $0.kind == store.activeCategory }
-        let maxItemBytes = max(1, activeCat?.items.first?.sizeBytes ?? 1)
+        let maxItemBytes = max(1, activeCat?.items.map(\.sizeBytes).max() ?? 1)
 
         VStack(alignment: .leading, spacing: 18) {
             // 1. Consistent Disk Reality + Scan Header
@@ -34,7 +34,7 @@ struct CleanPage: View {
                                     Label("Storage reading unavailable", systemImage: "exclamationmark.circle")
                                         .font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.warning)
                                 }
-                                Text("•  Found: \(store.totalFoundBytes.bytesText)")
+                                Text("•  Found: \(store.hasPartialMeasurements ? "at least " : "")\(store.totalFoundBytes.bytesText)")
                                     .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.accent)
                             }
                         }
@@ -112,51 +112,55 @@ struct CleanPage: View {
             } else {
                 HStack(alignment: .top, spacing: 16) {
                     // Left Master List: Categories
-                    VStack(spacing: 6) {
-                        ForEach(store.categories) { cat in
-                            let selected = store.activeCategory == cat.kind
-                            let selectedCount = store.selectedCount(in: cat.kind)
-                            Button {
-                                Haptics.selection()
-                                withAnimation(Motion.quick) { store.activeCategory = cat.kind }
-                            } label: {
-                                HStack(spacing: 10) {
-                                    Image(systemName: cat.kind.symbol)
-                                        .font(.system(size: 13, weight: .medium))
-                                        .foregroundStyle(Theme.accent)
-                                        .frame(width: 20)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(cat.kind.rawValue)
-                                            .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
-                                            .lineLimit(1)
-                                        Text(selectedCount == 0
-                                             ? "\(cat.items.count) items"
-                                             : "\(selectedCount) of \(cat.items.count) selected")
-                                            .font(.system(size: 10.5))
-                                            .foregroundStyle(Theme.tertiaryText)
+                    LazyVStack(spacing: 6) {
+                            ForEach(store.categories) { cat in
+                                let selected = store.activeCategory == cat.kind
+                                let selectedCount = store.selectedCount(in: cat.kind)
+                                Button {
+                                    Haptics.selection()
+                                    withAnimation(Motion.quick) { store.activeCategory = cat.kind }
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: cat.kind.symbol)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundStyle(Theme.accent)
+                                            .frame(width: 20)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(cat.kind.rawValue)
+                                                .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
+                                                .lineLimit(1)
+                                            Text(selectedCount == 0
+                                                 ? "\(cat.items.count) items"
+                                                 : "\(selectedCount) of \(cat.items.count) selected")
+                                                .font(.system(size: 10.5))
+                                                .foregroundStyle(Theme.tertiaryText)
+                                        }
+                                        Spacer()
+                                        Text("\(cat.hasPartialMeasurements ? "≥" : "")\(cat.totalBytes.bytesText)")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .monospacedDigit()
+                                            .foregroundStyle(selected ? Theme.primaryText : Theme.secondaryText)
                                     }
-                                    Spacer()
-                                    Text(cat.totalBytes.bytesText)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .monospacedDigit()
-                                        .foregroundStyle(selected ? Theme.primaryText : Theme.secondaryText)
+                                    .padding(.horizontal, 12).padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                                    .foregroundStyle(Theme.primaryText)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(selected ? Theme.navSelected : Theme.surface)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.hairline)
+                                    )
                                 }
-                                .padding(.horizontal, 12).padding(.vertical, 10)
-                                .foregroundStyle(Theme.primaryText)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .fill(selected ? Theme.navSelected : Theme.surface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .strokeBorder(selected ? Theme.accent.opacity(0.35) : Theme.hairline)
-                                )
+                                .buttonStyle(.plain)
+                                .disabled(store.scanning || store.cleaning)
+                                .accessibilityLabel("\(cat.kind.rawValue), \(cat.items.count) items, \(selectedCount) selected, \(cat.hasPartialMeasurements ? "at least " : "")\(cat.totalBytes.bytesText)")
+                                .accessibilityAddTraits(selected ? .isSelected : [])
                             }
-                            .buttonStyle(.plain)
-                            .disabled(store.scanning || store.cleaning)
-                            .accessibilityLabel("\(cat.kind.rawValue), \(cat.items.count) items, \(selectedCount) selected, \(cat.totalBytes.bytesText)")
-                        }
                     }
+                    .padding(2)
                     .frame(width: 280)
 
                     // Right Detail Pane: Real Files & Folders inside selected category
@@ -207,22 +211,26 @@ struct CleanPage: View {
                                                         VStack(alignment: .leading, spacing: 2) {
                                                             Text(item.name).font(.system(size: 12.5, weight: .medium))
                                                                 .foregroundStyle(Theme.primaryText).lineLimit(1)
-                                                            Text(item.displayPath).font(.system(size: 10.5))
+                                                            Text(item.displayPath + (item.isPartialMeasurement ? " · partial size" : ""))
+                                                                .font(.system(size: 10.5))
                                                                 .foregroundStyle(Theme.tertiaryText).lineLimit(1)
                                                             DotMeter(value: ratio, count: 16, color: Theme.accent)
                                                                 .padding(.top, 1)
                                                         }
                                                         Spacer(minLength: 8)
-                                                        Text(item.sizeBytes.bytesText)
+                                                        Text("\(item.isPartialMeasurement ? "≥ " : "")\(item.sizeBytes.bytesText)")
                                                             .font(.system(size: 12, weight: .semibold))
-                                                            .foregroundStyle(Theme.secondaryText)
+                                                            .foregroundStyle(item.isPartialMeasurement ? Theme.warning : Theme.secondaryText)
                                                             .monospacedDigit()
                                                     }
                                                 }
                                                 .buttonStyle(.plain)
                                                 .disabled(store.scanning || store.cleaning)
+                                                .frame(maxWidth: .infinity, alignment: .leading)
+                                                .contentShape(Rectangle())
                                                 .accessibilityLabel("\(checked ? "Deselect" : "Select") \(item.name)")
-                                                .accessibilityValue("\(item.sizeBytes.bytesText), \(item.displayPath)")
+                                                .accessibilityValue("\(item.isPartialMeasurement ? "At least " : "")\(item.sizeBytes.bytesText), \(item.displayPath)")
+                                                .accessibilityAddTraits(checked ? .isSelected : [])
 
                                                 Button {
                                                     NSWorkspace.shared.activateFileViewerSelecting([item.url])
@@ -245,7 +253,7 @@ struct CleanPage: View {
                                 .font(.system(size: 13)).foregroundStyle(Theme.secondaryText)
                         }
                     }
-                    .frame(maxWidth: .infinity)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
                 }
             }
         }
@@ -257,7 +265,7 @@ struct CleanPage: View {
         .bottomBar(!store.selectedURLs.isEmpty) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(store.selectedURLs.count) items selected · \(store.selectedBytes.bytesText)")
+                    Text("\(store.selectedURLs.count) items selected · \(store.selectedHasPartialMeasurements ? "at least " : "")\(store.selectedBytes.bytesText)")
                         .font(.system(size: 13, weight: .semibold))
                     Text("Across \(store.selectedCategoryCount) categories · review each item before moving it")
                         .font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
@@ -266,7 +274,7 @@ struct CleanPage: View {
                 Button(store.cleaning ? "Moving to Trash…" : "Move Selected to Trash") {
                     confirmTrash = ConfirmAction(
                         title: "Move \(store.selectedURLs.count) items to Trash?",
-                        message: "Moves the selected items to Trash. Their measured allocated size is about \(store.selectedBytes.bytesText), but macOS may reclaim less because of shared blocks, snapshots, or filesystem accounting. You can restore items from Trash.",
+                        message: "Moves the selected items to Trash. Their measured allocated size is \(store.selectedHasPartialMeasurements ? "at least " : "about ")\(store.selectedBytes.bytesText), but macOS may reclaim less because of shared blocks, snapshots, or filesystem accounting. You can restore items from Trash.",
                         button: "Move to Trash"
                     ) {
                         store.moveSelectedToTrash()

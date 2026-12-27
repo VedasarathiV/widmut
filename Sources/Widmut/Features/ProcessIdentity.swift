@@ -54,4 +54,19 @@ struct ProcessIdentity: Hashable, Sendable {
 struct ListeningPortInventory: Sendable {
     let ports: [ListeningPort]
     let error: String?
+
+    static func coalescingSockets(_ entries: [ListeningPort]) -> [ListeningPort] {
+        let grouped = Dictionary(grouping: entries, by: { "\($0.pid):\($0.port)" })
+        return grouped.values.compactMap { sockets in
+            guard let first = sockets.first else { return nil }
+            return ListeningPort(
+                pid: first.pid,
+                processName: first.processName,
+                port: first.port,
+                addresses: sockets.flatMap(\.addresses),
+                commandPath: first.commandPath,
+                processIdentity: sockets.compactMap(\.processIdentity).first
+            )
+        }.sorted { $0.port == $1.port ? $0.pid < $1.pid : $0.port < $1.port }
+    }
 }

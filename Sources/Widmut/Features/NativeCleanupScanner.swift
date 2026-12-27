@@ -46,6 +46,9 @@ struct CleanableFileEntry: Identifiable, Hashable, Sendable {
     let sizeBytes: Int64
     let modifiedAt: Date
     let isDirectory: Bool
+    /// Directory walks can continue after macOS denies a child. Keep that result usable,
+    /// but label the size as a lower bound instead of presenting it as a complete total.
+    var isPartialMeasurement: Bool = false
 
     var id: URL { url }
     var displayPath: String { (url.path as NSString).abbreviatingWithTildeInPath }
@@ -103,6 +106,7 @@ struct NativeCleanupCategory: Identifiable, Sendable {
 
     var id: NativeCleanupCategoryKind { kind }
     var totalBytes: Int64 { items.reduce(0) { $0 + $1.sizeBytes } }
+    var hasPartialMeasurements: Bool { items.contains(where: \.isPartialMeasurement) }
 }
 
 private struct NativeCleanupScanResult: Sendable {
@@ -142,6 +146,8 @@ final class NativeCleanupStore: ObservableObject {
         categories.reduce(0) { $0 + $1.totalBytes }
     }
 
+    var hasPartialMeasurements: Bool { categories.contains(where: \.hasPartialMeasurements) }
+
     var selectedBytes: Int64 {
         var sum: Int64 = 0
         for cat in categories {
@@ -150,6 +156,10 @@ final class NativeCleanupStore: ObservableObject {
             }
         }
         return sum
+    }
+
+    var selectedHasPartialMeasurements: Bool {
+        categories.lazy.flatMap(\.items).contains { selectedURLs.contains($0.url) && $0.isPartialMeasurement }
     }
 
     func selectedCount(in kind: NativeCleanupCategoryKind) -> Int {
@@ -185,7 +195,7 @@ final class NativeCleanupStore: ObservableObject {
                 self.snapshots = snapshotInventory.names
                 var warnings: [String] = []
                 if result.unreadableLocations > 0 {
-                    warnings.append("\(result.unreadableLocations) file or folder location(s) could not be measured.")
+                    warnings.append("Skipped \(result.unreadableLocations.formatted()) protected or unreadable path(s). Their size isn’t included; folders with partial access are marked as lower-bound estimates.")
                 }
                 if snapshotInventory.failed {
                     warnings.append("macOS did not return Time Machine snapshot status.")
@@ -381,13 +391,18 @@ final class NativeCleanupStore: ObservableObject {
             let measured = isDir ? allocatedDirSize(child) : (Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0), 0)
             let size = measured.0
             unreadable += measured.1
+            if !isDir, vals?.totalFileAllocatedSize == nil && vals?.fileAllocatedSize == nil {
+                unreadable += 1
+                continue
+            }
             guard size >= minBytes else { continue }
             items.append(CleanableFileEntry(
                 url: child,
                 name: name,
                 sizeBytes: size,
                 modifiedAt: vals?.contentModificationDate ?? Date(),
-                isDirectory: isDir
+                isDirectory: isDir,
+                isPartialMeasurement: measured.1 > 0
             ))
         }
         return FolderInventory(items: items, unreadableLocations: unreadable)
@@ -414,6 +429,7 @@ final class NativeCleanupStore: ObservableObject {
             let vals = try? child.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .contentModificationDateKey])
             if vals == nil { unreadable += 1; continue }
             let size = Int64(vals?.totalFileAllocatedSize ?? vals?.fileAllocatedSize ?? 0)
+            if vals?.totalFileAllocatedSize == nil && vals?.fileAllocatedSize == nil { unreadable += 1; continue }
             guard size > 0 else { continue }
             list.append(CleanableFileEntry(
                 url: child,
