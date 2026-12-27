@@ -5,12 +5,12 @@ import SwiftUI
 enum Motion {
     static var reduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
-    /// Entrances, page changes, layout changes.
-    static var spring: Animation { reduced ? .easeInOut(duration: 0.2) : .spring(duration: 0.5, bounce: 0.14) }
+    /// Entrances, page changes, layout changes. Kept short: clicks must feel instant.
+    static var spring: Animation { reduced ? .easeInOut(duration: 0.12) : .spring(duration: 0.3, bounce: 0.08) }
     /// Hover, press and selection feedback.
-    static var quick: Animation { reduced ? .easeInOut(duration: 0.12) : .spring(duration: 0.28, bounce: 0.1) }
+    static var quick: Animation { reduced ? .easeInOut(duration: 0.08) : .spring(duration: 0.16, bounce: 0.05) }
     /// Page-to-page cross-fade: short, so navigation never feels sluggish.
-    static var page: Animation { reduced ? .easeInOut(duration: 0.15) : .spring(duration: 0.38, bounce: 0.06) }
+    static var page: Animation { reduced ? .easeInOut(duration: 0.1) : .spring(duration: 0.2, bounce: 0.03) }
 }
 
 /// Opacity, lift and blur together: the entrance and page-change look of the app.
@@ -23,9 +23,7 @@ struct BlurFade: ViewModifier {
         } else {
             content
                 .opacity(active ? 0 : 1)
-                .blur(radius: active ? 8 : 0)
-                .offset(y: active ? 12 : 0)
-                .scaleEffect(active ? 0.99 : 1, anchor: .top)
+                .offset(y: active ? 4 : 0)
         }
     }
 }
@@ -46,7 +44,7 @@ struct Reveal: ViewModifier {
             .onGeometryChange(for: CGFloat.self, of: { $0.frame(in: .global).minY }) { y in
                 guard !scheduled else { return }
                 scheduled = true
-                let delay = min(max((y - 120) / 2000, 0), 0.24)
+                let delay = min(max((y - 120) / 2000, 0), 0.05)
                 withAnimation(Motion.spring.delay(delay)) { shown = true }
             }
     }

@@ -194,12 +194,15 @@ final class NetworkStore: ObservableObject {
         let output = runCmd("/usr/sbin/networksetup", ["-listnetworkserviceorder"])
         var currentService: String?
         for line in output.split(separator: "\n").map(String.init) {
-            if line.hasPrefix("(") {
-                guard let close = line.firstIndex(of: ")") else { currentService = nil; continue }
+            // "(Hardware Port: Wi-Fi, Device: en0)" also starts with "(" — check
+            // the device first or that line overwrites the service name with "".
+            if line.contains("Device: \(interface)") {
+                return currentService.flatMap { $0.isEmpty ? nil : $0 }
+            }
+            if line.hasPrefix("("), !line.contains("Hardware Port"),
+               let close = line.firstIndex(of: ")") {
                 let name = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
                 currentService = name.hasPrefix("*") ? nil : name
-            } else if line.contains("Device: \(interface)") {
-                return currentService
             }
         }
         return nil

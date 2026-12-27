@@ -342,6 +342,8 @@ struct HeroCard<Actions: View>: View {
     let glow: Glow
     let label: String
     let bytes: Int64?
+    /// Shown instead of a byte figure for tools whose result is a count, not a size.
+    var headline: String?
     /// The figure is a lower bound (Mole could not size everything): shown as "GB+".
     var atLeast = false
     let detail: String
@@ -383,6 +385,8 @@ struct HeroCard<Actions: View>: View {
     @ViewBuilder private var value: some View {
         if let bytes, !(scanning && bytes == 0) {
             MetricValue(value: bytes.metric.value, unit: bytes.metric.unit + (atLeast ? "+" : ""), dot: 7, live: scanning)
+        } else if let headline, !scanning, error == nil {
+            Text(headline).font(.system(size: 26, weight: .semibold)).foregroundStyle(Theme.primaryText)
         } else if scanning {
             Text("Looking…").font(.system(size: 26, weight: .medium)).shimmer()
         } else if let error {

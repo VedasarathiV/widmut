@@ -14,7 +14,11 @@ struct AccurateDiskMetrics: Sendable {
     let usedBytes: Int64
 
     static func current() -> AccurateDiskMetrics {
-        let root = URL(fileURLWithPath: "/")
+        // The Data volume carries the user's files; "/" is its sealed snapshot
+        // sibling in the same APFS container. Query Data so the number matches
+        // Finder and `diskutil` exactly.
+        let dataVolume = URL(fileURLWithPath: "/System/Volumes/Data")
+        let root = FileManager.default.fileExists(atPath: dataVolume.path) ? dataVolume : URL(fileURLWithPath: "/")
         let keys: Set<URLResourceKey> = [
             .volumeTotalCapacityKey,
             .volumeAvailableCapacityKey,

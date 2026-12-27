@@ -328,6 +328,7 @@ struct AIModelsPage: View {
         VStack(alignment: .leading, spacing: 12) {
             summary
             AppleModelsCard(onStorageChanged: appModel.storageDidChange)
+            AppleAIBlockCard()
             provider(.ollama)
             provider(.lmStudio)
             if let message = localAI.message {
@@ -787,4 +788,82 @@ private struct AppleModelsCard: View {
         }
     }
 
+}
+/// Step 1 of removing Mac AI for good: the profile that turns features off
+/// and blocks the model downloads. Step 2 is Purge in the card above.
+private struct AppleAIBlockCard: View {
+    @ViewState private var kept = Set(UserDefaults.standard.stringArray(forKey: "ai.keptFeatures") ?? [])
+    @ViewState private var installed = AppleAIProfile.installed()
+    @ViewState private var message: String?
+    @ViewState private var confirmInstall: ConfirmAction?
+
+    var body: some View {
+        GlowCard(glow: .violet, style: .rim, padding: 16) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Image(systemName: "lock.shield").font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Glow.violet.color)
+                    Text("Keep Apple Intelligence off").cardTitle()
+                    Tag(text: installed.on ? "Profile installed" : "No profile yet",
+                        color: installed.on ? Theme.success : Theme.warning)
+                    Spacer()
+                    Button("Refresh") { installed = AppleAIProfile.installed() }.buttonStyle(.pillSecondary)
+                }
+                Text("Purge alone is temporary: macOS downloads the models again. Install this profile first, approve it in System Settings, then purge above. The profile turns off every feature below that you don't keep, and blocks downloads for the removed models. Remove the profile in System Settings → General → Device Management to undo everything.")
+                    .font(.system(size: 12)).foregroundStyle(Theme.secondaryText)
+                    .fixedSize(horizontal: false, vertical: true)
+                if installed.retries {
+                    Label("The installed profile uses the old download block that can stall macOS updates. Reinstall it here, at least 3 hours before updating macOS.", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.warning)
+                }
+                Text("Keep these features on:").font(.system(size: 12, weight: .semibold))
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 8)], alignment: .leading, spacing: 6) {
+                    ForEach(AppleAICatalog.availableFeatures) { feature in
+                        Toggle(isOn: Binding(get: { kept.contains(feature.id) },
+                                             set: { on in
+                                                 if on { kept.insert(feature.id) } else { kept.remove(feature.id) }
+                                                 UserDefaults.standard.set(Array(kept), forKey: "ai.keptFeatures")
+                                             })) {
+                            Text(feature.title).font(.system(size: 12))
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
+                let removing = AppleAICatalog.setsToRemove(keeping: kept)
+                Text(removing.isEmpty
+                     ? "Every model set is still needed by a kept feature, so purge will have nothing extra to remove."
+                     : "Turning the rest off lets Widmut purge and block \(removing.count) model set\(removing.count == 1 ? "" : "s").")
+                    .font(.system(size: 11.5)).foregroundStyle(Theme.tertiaryText)
+                HStack(spacing: 8) {
+                    Button(installed.on && installed.kept == kept ? "Profile is up to date" : "Install / update profile") {
+                        confirmInstall = ConfirmAction(
+                            title: "Install the Apple Intelligence profile?",
+                            message: "Widmut writes Widmut-AppleAI.mobileconfig to Downloads and opens it. Approve it under System Settings → General → Device Management → Widmut — Apple Intelligence Off. Nothing changes until you approve it there.",
+                            button: "Write & Open Profile"
+                        ) {
+                            do {
+                                try AppleAIProfile.present(keeping: kept)
+                                message = "Profile opened. Approve it in System Settings, press Refresh here, then use Purge models above."
+                            } catch {
+                                message = "Couldn't write the profile: \(error.localizedDescription)"
+                            }
+                        }
+                    }
+                    .buttonStyle(.pill)
+                    .disabled(installed.on && installed.kept == kept && !installed.retries)
+                    Button("Open Profile Settings") { NSWorkspace.shared.open(AppleAIProfile.profilesSettingsURL) }
+                        .buttonStyle(.pillSecondary)
+                    Spacer()
+                }
+                if let message {
+                    Label(message, systemImage: "info.circle")
+                        .font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.secondaryText)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .confirmation($confirmInstall)
+        .onAppear { installed = AppleAIProfile.installed() }
+    }
 }

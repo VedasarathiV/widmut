@@ -79,10 +79,18 @@ struct CleanPage: View {
                             .foregroundStyle(store.lastActionIsError ? Theme.danger : Theme.secondaryText)
                     }
                     if !store.scanning, let warning = store.scanWarningMessage {
-                        Label(warning, systemImage: "exclamationmark.triangle")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Theme.warning)
-                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .top, spacing: 10) {
+                            Label(warning, systemImage: "exclamationmark.triangle")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(Theme.warning)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 8)
+                            Button("Open Full Disk Access") {
+                                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
+                            }
+                            .buttonStyle(.pillSecondary)
+                            .help("Most scan gaps are macOS privacy protection: System Settings → Privacy & Security → Full Disk Access → enable Widmut, then Scan Now again. Nothing is cleaned differently without it; Widmut just can't measure protected folders.")
+                        }
                     }
                 }
             }

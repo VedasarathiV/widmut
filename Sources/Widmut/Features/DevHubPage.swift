@@ -146,6 +146,43 @@ final class DevHubStore: ObservableObject {
         }
     }
 
+    var stoppablePorts: [ListeningPort] {
+        ports.filter { !$0.isSystemOwned && $0.processIdentity?.isCurrent == true }
+    }
+
+    /// One click for the common case: every dev server at once. System-owned
+    /// listeners are never touched, and each identity is re-verified so a PID
+    /// reused since the scan is skipped, not killed blind.
+    func killAllPorts() {
+        let targets = stoppablePorts
+        guard !targets.isEmpty else {
+            statusIsWarning = true
+            statusMessage = "No stoppable processes. Refresh the list, then review anything new."
+            return
+        }
+        error = nil
+        var sent = 0
+        var failedNames: [String] = []
+        for entry in targets {
+            guard let identity = entry.processIdentity, identity.isCurrent else { continue }
+            if Darwin.kill(entry.pid, SIGTERM) == 0 { sent += 1 } else { failedNames.append(entry.processName) }
+        }
+        statusIsWarning = !failedNames.isEmpty
+        statusMessage = "Sent stop to \(sent) process\(sent == 1 ? "" : "es")." +
+            (failedNames.isEmpty ? " Checking what actually exited…" : " Couldn't signal: \(failedNames.joined(separator: ", ")).")
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(600))
+            refreshPorts(clearError: false)
+            // Wait for the fresh lsof scan instead of judging the stale list.
+            for _ in 0..<20 where loadingPorts { try? await Task.sleep(for: .milliseconds(100)) }
+            let still = stoppablePorts.count
+            statusMessage = still == 0
+                ? "All dev servers stopped. New ports can appear only if a watcher or parent process restarts them."
+                : "\(still) process\(still == 1 ? " is" : "es are") still running after the stop signal. They may be finishing work or be restarted by a parent (for example a dev watcher); stop the parent from its own terminal if they return."
+            statusIsWarning = still != 0
+        }
+    }
+
     func selectAllJunk() {
         selectedJunk = Set(junkItems.map(\.url))
     }
@@ -346,6 +383,7 @@ struct DevHubPage: View {
     @ObservedObject var store: DevHubStore
     @ViewState private var confirmJunkTrash: ConfirmAction?
     @ViewState private var confirmStopPort: ConfirmAction?
+    @ViewState private var confirmStopAll: ConfirmAction?
 
     var body: some View {
         let maxJunkSize = max(1, store.junkItems.first?.sizeBytes ?? 1)
@@ -367,6 +405,16 @@ struct DevHubPage: View {
                         }
                         .buttonStyle(.pill)
                         .disabled(store.loadingPorts)
+                        Button("Stop All (\(store.stoppablePorts.count))") {
+                            let names = store.stoppablePorts.map { "\($0.processName) :\($0.port)" }.joined(separator: ", ")
+                            confirmStopAll = ConfirmAction(
+                                title: "Stop all \(store.stoppablePorts.count) dev processes?",
+                                message: "Sends a normal quit signal to each non-system listener: \(names). System services are never touched. Work handled by these processes may be interrupted; a watcher or parent can start them again.",
+                                button: "Stop All"
+                            ) { store.killAllPorts() }
+                        }
+                        .buttonStyle(.pillDanger)
+                        .disabled(store.loadingPorts || store.stoppablePorts.isEmpty)
                     }
 
                     if let msg = store.statusMessage {
@@ -527,6 +575,7 @@ struct DevHubPage: View {
         }
         .confirmation($confirmJunkTrash)
         .confirmation($confirmStopPort)
+        .confirmation($confirmStopAll)
     }
 
     private func pickWorkspace() {

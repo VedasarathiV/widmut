@@ -520,7 +520,7 @@ struct DuplicatesPage: View {
                             Text("≥ 1 MB").tag(1024)
                             Text("≥ 10 MB").tag(10_240)
                         }
-                        .frame(width: 120)
+                        .frame(width: 150)
                         if store.scanning {
                             Button("Stop") { store.cancelScan() }.buttonStyle(.pillSecondary)
                         } else {

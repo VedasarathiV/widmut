@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -20,15 +21,31 @@ final class ProactiveMonitor: ObservableObject {
     @AppStorage("proactive.notificationsEnabled") var notificationsEnabled = true
     @AppStorage("proactive.watchLaunchAgents") var watchLaunchAgents = true
     @AppStorage("proactive.battery80Alert") var battery80Alert = true
+    @AppStorage("proactive.watchStorage") var watchStorage = true
+    @AppStorage("proactive.watchCPU") var watchCPU = true
+    @AppStorage("proactive.watchPorts") var watchPorts = true
+    @AppStorage("proactive.sleepGuard") var sleepGuard = true
 
     private var timerTask: Task<Void, Never>?
+    private var sleepObserver: NSObjectProtocol?
     private var knownLaunchAgents = Set<String>()
     private var lastNotified: [String: Date] = [:]
+    private var lastPortsCheck: Date?
     private let cooldown: TimeInterval = 7200 // 2 hours per alert key
 
     func start(appModel: AppModel) {
         guard timerTask == nil else { return }
         knownLaunchAgents = Self.scanLaunchAgentFiles()
+        if sleepObserver == nil {
+            sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.willSleepNotification, object: nil, queue: .main
+            ) { [weak self, weak appModel] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let appModel, self.sleepGuard else { return }
+                    self.sleepWarning(appModel: appModel)
+                }
+            }
+        }
         timerTask = Task { [weak self, weak appModel] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -36,6 +53,36 @@ final class ProactiveMonitor: ObservableObject {
                 await self.evaluate(appModel: appModel)
             }
         }
+    }
+
+    /// Fires as macOS begins to sleep. Widmut cannot delay sleep (no public
+    /// API allows that), so this warns at the last useful moment with what is
+    /// still running; the same list stays on Overview afterwards.
+    private func sleepWarning(appModel: AppModel) {
+        var parts: [String] = []
+        let ports = appModel.devHub.ports.filter { !$0.isSystemOwned }
+        if !ports.isEmpty {
+            parts.append("\(ports.count) dev port\(ports.count == 1 ? "" : "s") (\(ports.prefix(3).map { ":\($0.port)" }.joined(separator: ", ")))")
+        }
+        let blockers = appModel.power.assertions
+        if !blockers.isEmpty {
+            parts.append("\(blockers.count) app\(blockers.count == 1 ? "" : "s") blocking sleep")
+        }
+        if appModel.power.keepAwakeMode != .off { parts.append("Keep Awake is on") }
+        guard !parts.isEmpty else { return }
+        let alert = ProactiveAlert(
+            id: "sleep:warning",
+            title: "Mac is sleeping with work still running",
+            detail: parts.joined(separator: " · ") + ". They pause during sleep; check Dev Hub / Power when you return.",
+            symbol: "moon.zzz.fill",
+            targetPage: .power,
+            createdAt: Date(),
+            isWarning: true
+        )
+        upsert(&alerts, alert)
+        // Sleep notifications bypass the 2-hour cooldown: each sleep matters.
+        lastNotified[alert.id] = nil
+        notifyIfAllowed(key: alert.id, title: alert.title, body: alert.detail)
     }
 
     func stop() {
@@ -124,12 +171,15 @@ final class ProactiveMonitor: ObservableObject {
             }
         }
 
-        // 4. Cache Bloat Check (>= 3 GB)
-        if let total = appModel.clean.report?.total, total >= 3_000_000_000 {
+        // 4. Cache Bloat Check (>= 3 GB) from the native scan, falling back to Mole.
+        let cacheTotal = appModel.nativeClean.totalFoundBytes > 0
+            ? appModel.nativeClean.totalFoundBytes
+            : (appModel.clean.report?.total ?? 0)
+        if cacheTotal >= 3_000_000_000 {
             let alert = ProactiveAlert(
                 id: "cache:bloat",
-                title: "\(total.bytesText) of Cleanable Caches",
-                detail: "System & developer caches grew large. Open Cleanup & Apps to review and reclaim space.",
+                title: "\(cacheTotal.bytesText) of Cleanable Caches",
+                detail: "System & developer caches grew large. Open Cleanup to review and reclaim space.",
                 symbol: "sparkles",
                 targetPage: .cleanup,
                 createdAt: Date(),
@@ -137,6 +187,70 @@ final class ProactiveMonitor: ObservableObject {
             )
             upsert(&nextAlerts, alert)
             notifyIfAllowed(key: alert.id, title: alert.title, body: alert.detail)
+        }
+
+        // 5. Low physical storage (true Data-volume free, never free+purgeable)
+        if watchStorage {
+            let metrics = AccurateDiskMetrics.current()
+            if metrics.isAvailable {
+                let freePercent = Double(metrics.physicalFreeBytes) / Double(max(metrics.totalBytes, 1)) * 100
+                if metrics.physicalFreeBytes < 20_000_000_000 || freePercent < 10 {
+                    let alert = ProactiveAlert(
+                        id: "storage:low",
+                        title: "Storage is low: \(metrics.physicalFreeBytes.bytesText) free",
+                        detail: "That's \(String(format: "%.0f", freePercent))% of \(metrics.totalBytes.bytesText). Open Free Up Space for a measured plan.",
+                        symbol: "externaldrive.badge.exclamationmark",
+                        targetPage: .recovery,
+                        createdAt: Date(),
+                        isWarning: true
+                    )
+                    upsert(&nextAlerts, alert)
+                    // StorageAlertMonitor already notifies when enabled; avoid two pings.
+                    if !UserDefaults.standard.bool(forKey: StorageAlertMonitor.enabledKey) {
+                        notifyIfAllowed(key: alert.id, title: alert.title, body: alert.detail)
+                    }
+                }
+            }
+        }
+
+        // 6. Sustained high CPU (>= 85% for 2+ minutes, tracked by StatusMonitor)
+        if watchCPU, appModel.status.cpuHighFor >= 120 {
+            let top = appModel.status.status?.top_processes?.first
+            let alert = ProactiveAlert(
+                id: "cpu:sustained",
+                title: "CPU has been high for \(Int(appModel.status.cpuHighFor / 60)) min",
+                detail: top.map { "\($0.name) is busiest at \(String(format: "%.0f", $0.cpu))%. Check Overview before quitting anything important." }
+                    ?? "A process is keeping the CPU busy. Check Overview before quitting anything important.",
+                symbol: "cpu",
+                targetPage: .overview,
+                createdAt: Date(),
+                isWarning: true
+            )
+            upsert(&nextAlerts, alert)
+            notifyIfAllowed(key: alert.id, title: alert.title, body: alert.detail)
+        }
+
+        // 7. Dev ports still listening (checked at most every 5 minutes)
+        if watchPorts {
+            if lastPortsCheck == nil || Date().timeIntervalSince(lastPortsCheck!) > 300 {
+                lastPortsCheck = Date()
+                appModel.devHub.refreshPorts()
+            }
+            let active = appModel.devHub.ports.filter { !$0.isSystemOwned }
+            if !active.isEmpty {
+                let alert = ProactiveAlert(
+                    id: "ports:active",
+                    title: "\(active.count) dev server\(active.count == 1 ? "" : "s") still running",
+                    detail: active.prefix(4).map { "\($0.processName) :\($0.port)" }.joined(separator: ", ")
+                        + ". Use Stop All in Dev Hub when you're done.",
+                    symbol: "network",
+                    targetPage: .devtools,
+                    createdAt: Date(),
+                    isWarning: false
+                )
+                upsert(&nextAlerts, alert)
+                notifyIfAllowed(key: alert.id, title: alert.title, body: alert.detail)
+            }
         }
 
         alerts = nextAlerts

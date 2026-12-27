@@ -22,6 +22,10 @@ struct OptimizePage: View {
                 glow: .sage,
                 label: scan.scanning ? "Checking services…" : "System Speed Up",
                 bytes: nil,
+                headline: report.map { r in
+                    let count = r.sections.flatMap(\.items).count
+                    return count == 0 ? "All clean" : "\(count) items ready"
+                },
                 atLeast: false,
                 detail: detail,
                 scanning: scan.scanning,

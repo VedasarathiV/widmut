@@ -1,11 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// One restrained brand color for navigation and feature accents.
+/// Soft, distinct tints per feature. Each case is a different light colour so
+/// sidebar and card icons never collapse to one gold accent.
 enum Glow: CaseIterable {
     case magenta, violet, blue, ember, sage, lime, graphite
 
-    var color: Color { Theme.accent }
+    var color: Color {
+        switch self {
+        case .magenta: Theme.tinted(light: 0xC2437A, dark: 0xF28BB4)
+        case .violet: Theme.tinted(light: 0x6C4BD8, dark: 0xA78BFA)
+        case .blue: Theme.tinted(light: 0x1F6FEB, dark: 0x7FB3FF)
+        case .ember: Theme.tinted(light: 0xC2571B, dark: 0xFFB37F)
+        case .sage: Theme.tinted(light: 0x2E7D52, dark: 0x7ED6A5)
+        case .lime: Theme.tinted(light: 0x5F7A12, dark: 0xC3E88A)
+        case .graphite: Theme.tinted(light: 0x5B6470, dark: 0xA8B0BA)
+        }
+    }
 }
 
 enum Theme {
@@ -19,12 +30,14 @@ enum Theme {
     static let secondaryText = adaptive(light: 0x555B64, dark: 0xB3B8C0)
     static let tertiaryText = adaptive(light: 0x666D77, dark: 0x858C96)
     static let onAccent = adaptive(light: 0xFFFFFF, dark: 0x1F1609)
-    /// One orange accent with a darker light-appearance variant for readable labels.
-    static let accent = adaptive(light: 0xA94E00, dark: 0xFA9322)
+    /// One calm blue accent for primary actions; feature icons use `Glow` tints.
+    static let accent = adaptive(light: 0x0B5FFF, dark: 0x6EA8FF)
     static let danger = adaptive(light: 0xB32632, dark: 0xD83E4B)
     static let success = adaptive(light: 0x167A47, dark: 0x4FCC8B)
     static let warning = adaptive(light: 0x865000, dark: 0xE5A447)
     static let radius: CGFloat = 14
+
+    static func tinted(light: UInt32, dark: UInt32) -> Color { adaptive(light: light, dark: dark) }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         func color(_ value: UInt32) -> NSColor {
@@ -163,14 +176,14 @@ private struct PillBody: View {
             .frame(height: compact ? 26 : 34)
             .foregroundStyle(kind == .primary ? Theme.onAccent : Theme.primaryText)
             .background {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(fill)
+                Capsule(style: .continuous).fill(fill)
                 if kind == .secondary {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1)
+                    Capsule(style: .continuous).strokeBorder(Theme.hairline, lineWidth: 1)
                 }
             }
             .overlay {
                 if focused {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    Capsule(style: .continuous)
                         .strokeBorder(Theme.accent, lineWidth: 2)
                         .padding(-2)
                 }
@@ -180,7 +193,7 @@ private struct PillBody: View {
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(Motion.quick, value: configuration.isPressed)
             .animation(Motion.quick, value: hover)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Capsule(style: .continuous))
             .onHover { hover = $0 }
     }
 }

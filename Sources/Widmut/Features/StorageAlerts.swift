@@ -3,11 +3,12 @@ import Foundation
 import UserNotifications
 
 enum DiskCapacity {
-    /// A fast filesystem query. This does not walk the disk or include a scan of user files.
+    /// The one free-space source for the whole app: the Data volume's physical
+    /// free bytes from `AccurateDiskMetrics`. Never the home-folder attribute,
+    /// which can disagree with Finder, and never free + purgeable.
     static func available() -> Int64? {
-        guard let attributes = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory()) else { return nil }
-        if let number = attributes[.systemFreeSize] as? NSNumber { return number.int64Value }
-        return attributes[.systemFreeSize] as? Int64
+        let metrics = AccurateDiskMetrics.current()
+        return metrics.isAvailable ? metrics.physicalFreeBytes : nil
     }
 }
 

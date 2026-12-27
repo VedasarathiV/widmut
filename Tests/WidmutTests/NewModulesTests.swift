@@ -82,8 +82,14 @@ struct NewModulesTests {
         #expect(result.first(where: { $0.path.hasPrefix("/Applications/") })?.bytes == 1_100_000_000)
     }
 
-    @Test func featureAccentsShareOneBrandColor() {
-        #expect(Glow.allCases.allSatisfy { $0.color == Theme.accent })
+    @Test func featureAccentsAreDistinctLightTints() {
+        // The owner asked for distinguishable light colours, not one gold accent.
+        #expect(Glow.blue.color != Glow.magenta.color)
+        #expect(Glow.sage.color != Glow.violet.color)
+        #expect(Page.cleanup.glow == .magenta)
+        #expect(Page.models.glow == .violet)
+        #expect(Page.overview.glow == .blue)
+        #expect(Set(Page.allCases.map(\.glow)).count >= 5)
     }
 
     @Test func processIdentityFingerprintRevalidatesTheCurrentPID() {

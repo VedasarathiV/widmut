@@ -47,6 +47,13 @@ struct SettingsPage: View {
     @AppStorage("showInMenuBar") private var showInMenuBar = true
     @AppStorage(StorageAlertMonitor.enabledKey) private var lowStorageAlerts = false
     @AppStorage(StorageAlertMonitor.thresholdKey) private var lowStorageThreshold = 20.0
+    @AppStorage("proactive.notificationsEnabled") private var proactiveNotifications = true
+    @AppStorage("proactive.watchStorage") private var proactiveStorage = true
+    @AppStorage("proactive.watchCPU") private var proactiveCPU = true
+    @AppStorage("proactive.watchPorts") private var proactivePorts = true
+    @AppStorage("proactive.sleepGuard") private var proactiveSleep = true
+    @AppStorage("proactive.battery80Alert") private var proactiveBattery = true
+    @AppStorage("proactive.watchLaunchAgents") private var proactiveAgents = true
     @AppStorage(AutoCleanupScheduler.enabledKey) private var scheduledCleanup = false
     @AppStorage(AutoCleanupScheduler.triggerKey) private var scheduledCleanupTrigger = AutoCleanupTrigger.weekly.rawValue
     @AppStorage(AutoCleanupScheduler.thresholdKey) private var scheduledCleanupThreshold = 20.0
@@ -198,6 +205,23 @@ struct SettingsPage: View {
                 }
             }
             .onChange(of: lowStorageThreshold) { model.storageAlerts.thresholdChanged() }
+
+            GlowCard(glow: .blue, style: .plain, padding: 22) {
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Proactive alerts", systemImage: "bell.badge").cardTitle()
+                    Text("Widmut checks every minute while it runs (menu bar counts) and warns before small problems grow: low storage, a CPU stuck high, dev servers left running, battery thresholds, new background services, and — at the moment macOS starts sleeping — anything still running. It can warn at sleep time but cannot delay sleep; no macOS app can. The same alerts appear on Overview. Each kind repeats at most every 2 hours, except the sleep warning.")
+                        .caption().frame(maxWidth: 700, alignment: .leading)
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 230), spacing: 14)], alignment: .leading, spacing: 10) {
+                        Toggle("Notifications on/off (all kinds)", isOn: $proactiveNotifications).toggleStyle(.checkbox)
+                        Toggle("Low storage", isOn: $proactiveStorage).toggleStyle(.checkbox)
+                        Toggle("Sustained high CPU (2 min+)", isOn: $proactiveCPU).toggleStyle(.checkbox)
+                        Toggle("Dev servers still running", isOn: $proactivePorts).toggleStyle(.checkbox)
+                        Toggle("Warn as Mac starts sleeping", isOn: $proactiveSleep).toggleStyle(.checkbox)
+                        Toggle("Battery 80% / 15%", isOn: $proactiveBattery).toggleStyle(.checkbox)
+                        Toggle("New background services", isOn: $proactiveAgents).toggleStyle(.checkbox)
+                    }
+                }
+            }
 
             autoCleanupCard
         }

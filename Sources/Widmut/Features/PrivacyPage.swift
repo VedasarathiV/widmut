@@ -662,6 +662,13 @@ enum AppleIntelligence {
                 return .init(bytes: bytes, isEstimate: false, inventoryAvailable: true,
                              purgeTargets: purgeTargets)
             }
+            // Inventory answered completely and reports nothing present (the
+            // state right after a successful purge): that is a true zero, not
+            // "size unavailable", even though SIP hides the folders.
+            if bytes == 0 && measured.complete {
+                return .init(bytes: 0, isEstimate: false, inventoryAvailable: true,
+                             purgeTargets: purgeTargets)
+            }
             let folderBytes = estimatedFolderBytes(for: purgeTargets)
             return .init(bytes: folderBytes.map { $0 > 0 ? $0 : 0 }, isEstimate: folderBytes.map { $0 > 0 } ?? false,
                          inventoryAvailable: true, purgeTargets: purgeTargets)
@@ -750,22 +757,33 @@ enum AppleIntelligence {
             var failures: [PurgeFailure] = []
             var acceptedCount = 0
             for target in targets {
-                let failure = await withCheckedContinuation { continuation in
-                    UAFResetAssetSets([target]) { error in
-                        guard let error else {
-                            continuation.resume(returning: nil as PurgeFailure?)
-                            return
+                // A set macOS is still using refuses the first request; upstream
+                // RemoveMacAI retries after 5 s and 15 s, which clears most locks
+                // without making the user press Purge again.
+                var failure: PurgeFailure?
+                for delay in [TimeInterval(0), 5, 15] {
+                    if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                    failure = await withCheckedContinuation { continuation in
+                        UAFResetAssetSets([target]) { error in
+                            guard let error else {
+                                continuation.resume(returning: nil as PurgeFailure?)
+                                return
+                            }
+                            let nsError = error as NSError
+                            let description = nsError.localizedDescription
+                            let locked = nsError.userInfo["currentLockUsage"] != nil ||
+                                description.localizedCaseInsensitiveContains("current locks") ||
+                                nsError.code == -1
+                            continuation.resume(returning: PurgeFailure(
+                                assetSet: target,
+                                isLocked: locked,
+                                reason: description
+                            ))
                         }
-                        let nsError = error as NSError
-                        let description = nsError.localizedDescription
-                        let locked = nsError.userInfo["currentLockUsage"] != nil ||
-                            description.localizedCaseInsensitiveContains("current locks")
-                        continuation.resume(returning: PurgeFailure(
-                            assetSet: target,
-                            isLocked: locked,
-                            reason: description
-                        ))
                     }
+                    guard let failure, failure.isLocked else { break }
+                    if delay == 15 { break }
+                    continue
                 }
                 if let failure { failures.append(failure) } else { acceptedCount += 1 }
             }

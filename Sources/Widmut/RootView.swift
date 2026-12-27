@@ -142,10 +142,10 @@ struct PageHeader: View {
         HStack(alignment: .center, spacing: 16) {
             ZStack {
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Theme.accent.opacity(0.12))
+                    .fill(page.glow.color.opacity(0.14))
                 Image(systemName: page.symbol)
                     .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(page.glow.color)
             }
             .frame(width: 42, height: 42)
             .accessibilityHidden(true)
@@ -219,18 +219,18 @@ struct Sidebar: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 11) {
-                WidmutMark().frame(width: 38, height: 38)
-                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+            HStack(spacing: 12) {
+                WidmutMark().frame(width: 48, height: 48)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Widmut").font(.system(size: 16, weight: .bold, design: .rounded))
-                    Text("Care for your Mac").font(.system(size: 10.5)).foregroundStyle(Theme.tertiaryText)
+                    Text("Widmut").font(.system(size: 18, weight: .bold, design: .rounded))
+                    Text("Care for your Mac").font(.system(size: 11)).foregroundStyle(Theme.tertiaryText)
+                    Text("v\(Self.version) · Free & private").font(.system(size: 10, weight: .medium)).foregroundStyle(Theme.accent)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
-            .padding(.top, 24)
-            .padding(.bottom, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 14)
 
             Button {
                 showPalette = true
@@ -281,8 +281,6 @@ struct Sidebar: View {
                     Spacer(minLength: 0)
                     if model.power.keepAwakeMode != .off { Tag(text: "Awake", color: Theme.accent) }
                 }
-                Text("Widmut v\(Self.version)")
-                    .font(.system(size: 10)).foregroundStyle(Theme.tertiaryText)
             }
             .padding(.horizontal, 13).padding(.top, 12).padding(.bottom, 18)
         }
@@ -307,7 +305,7 @@ private struct SidebarItem: View {
             HStack(spacing: 10) {
                 Image(systemName: page.symbol).font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .frame(width: 19)
-                    .foregroundStyle(selected ? Theme.accent : Theme.secondaryText)
+                    .foregroundStyle(page.glow.color)
                 Text(page.title).font(.system(size: 13, weight: selected ? .semibold : .regular))
                     .lineLimit(1)
                     .foregroundStyle(selected ? Theme.primaryText : Theme.secondaryText)
@@ -326,7 +324,7 @@ private struct SidebarItem: View {
                         .fill(Theme.navSelected)
                         .matchedGeometryEffect(id: "selected-navigation", in: namespace)
                         .overlay(alignment: .leading) {
-                            Capsule().fill(Theme.accent).frame(width: 3, height: 18).padding(.leading, 1)
+                            Capsule().fill(page.glow.color).frame(width: 3, height: 18).padding(.leading, 1)
                         }
                 } else if hover {
                     RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.surfaceRaised)

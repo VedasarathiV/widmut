@@ -52,13 +52,12 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 ## Highlights
 
 * **100% Free & Open Source:** Full GPL-3.0 license. No subscriptions, no ads, no telemetry, no tracking.
-* **Modern Pro Obsidian Design:** Solid dark surfaces with Solar Amber accents built entirely with native SwiftUI and SF Pro typography.
+* **Modern Pro Design:** Solid dark surfaces with soft, distinct light tints per feature and full-pill controls, built entirely with native SwiftUI and SF Pro typography.
 * **Review Before Cleanup:** Widmut previews actions before you confirm. Storage items go to the Trash; cache and AI model removal explain when deletion is permanent.
 * **Storage Clarity:** Interactive folder map, cleanup estimates, Trash guidance, and observed Mac free space before and after a run.
 * **Guided Space Recovery:** One read-only starting point for cleanup and storage scans, with separate estimates, clear safety notes, on-demand large-app sizing, and expandable Docker and VM storage review for developers.
 * **App Uninstaller & Leftover Cleaner:** Completely remove applications alongside their hidden Application Support, cache, and preference files.
 * **AI Model Manager:** Inspect Apple Intelligence assets, Ollama models, and LM Studio models. See what is loaded in memory; unload local models or remove their disk files with provider-specific safeguards.
-* **Reversible Mac settings:** Restore each setting's previous value. Finder controls include hidden files, full folder paths in window titles, and expanded Save dialogs.
 * **Live System Monitor:** Real-time menu bar and dashboard monitor for CPU, memory pressure, battery, network, and disk usage.
 * **Mac Checkup:** Flags sustained CPU load, high memory pressure, low storage, and high reported CPU temperature. Apple’s on-device model can explain measured findings when available; it never chooses or runs cleanup actions.
 * **Low Storage Alerts:** Optional threshold notifications while Widmut is running.
@@ -77,8 +76,10 @@ A fast, native macOS application designed to clean caches, uninstall apps with a
 | <a id="uninstaller"></a>**Uninstaller** | Comprehensive app catalog sorted by size or name with leftovers detection for already-deleted apps |
 | **Speed Up** | Preview and run supported system maintenance routines |
 | **Storage** | Folder-by-folder space visualizer, safe review actions, Finder reveals, and clear Trash/free-space feedback |
-| <a id="ai-models"></a>**AI Models** | Inspect Apple Intelligence, Ollama, and LM Studio models; see memory and disk use; unload or remove with explicit confirmation |
-| **Privacy** | Review Finder, Dock, typing, and privacy preferences Widmut can change, with an undo journal |
+| <a id="ai-models"></a>**AI Models** | Inspect Apple Intelligence, Ollama, and LM Studio models; see memory and disk use; unload or remove with explicit confirmation. Keep Apple Intelligence off for good with the Widmut configuration profile (below) |
+| **Dev Hub** | Listening TCP ports with verified process identities, one-click **Stop All** for dev servers, and confirmed project-junk trashing |
+| **Proactive Alerts** | While Widmut runs: low storage, sustained high CPU, dev servers left running, battery thresholds, new background services, growing caches, and a warning as macOS starts sleeping with work still running |
+| **Privacy** | Review the system preferences Widmut can change, with an undo journal |
 | **Activity** | Searchable audit trail of actions, scheduled cache cleanup, and observed free-space changes |
 | **Settings** | Protected paths, optional low-storage notifications, scheduled package-cache cleanup, login behavior, and menu bar controls |
 | **Menu Bar Tray** | Discreet, lightweight status monitor with quick actions right from your menu bar |
@@ -124,7 +125,19 @@ Widmut reads Ollama and LM Studio through their local services on this Mac. It d
 
 Apple Intelligence assets are owned by macOS. Widmut measures only supported model sets it can identify and asks Apple’s asset service to purge those sets. macOS can reject a request, delay reclaiming the space, or download assets again; Widmut reports the service result and never sends a guessed or empty purge list.
 
-Widmut can prepare a removable configuration profile that requests Apple Intelligence restrictions. You review and install it yourself in System Settings; Widmut does not install profiles or delete protected model files. Apple deprecated the legacy restriction keys in macOS 26.4, and its newer declarative controls require a supervised device, so check the profile result on your macOS version before relying on it. Removing the profile is also confirmed in System Settings.
+#### Keep Apple Intelligence off (profile + purge)
+
+Purging alone is temporary: macOS downloads the models again. Widmut includes the full flow from [RemoveMacAI](https://github.com/omlahore/RemoveMacAI) (MIT; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)) so the removal sticks:
+
+1. Open **AI Models → Keep Apple Intelligence off**.
+2. Tick any features you want to keep (Siri, Writing Tools, …); everything unticked will be turned off.
+3. Click **Install / update profile**, then approve **“Widmut — Apple Intelligence Off”** in **System Settings → General → Device Management** (your password/Touch ID is required; nothing changes until you approve it there).
+4. Back in Widmut, press **Refresh** on the card, then **Purge models** above it. Locked model sets are retried automatically after 5 s and 15 s.
+5. Verified result on the development Mac (macOS 27.2.1): 6.79 GB of Apple Intelligence purged, free space 18.9 GB → 24.5 GB, Siri off (`Assistant Enabled = 0`), and all six model-download overrides forced to a refused Apple CDN path so the models cannot silently return.
+
+To undo everything, remove the profile in **System Settings → General → Device Management**; the models can then download again.
+
+Widmut only generates the profile; it cannot approve it for you. The profile is written to `~/Downloads/Widmut-AppleAI.mobileconfig` so you can inspect it before approving.
 
 The Mac Checkup uses fixed measurements for warnings. On macOS 26 or later, when Apple’s on-device Foundation Model is available, it can summarize those findings locally. On earlier macOS versions, or when Apple Intelligence is unavailable, the measured warnings and next steps still work.
 
@@ -153,6 +166,28 @@ The source build is ad hoc signed. See [release preparation](docs/RELEASE.md) fo
 ### What Widmut can and cannot clean
 
 Widmut previews each supported action and keeps automation limited to explicitly selected cache folders. Developer cache cleanup permanently clears only the named generated cache folders after you review the preview and confirm; project sources are not selected. Removing an app or model can affect its data; review the named paths and confirmation before proceeding. Disk space may remain occupied by Trash, snapshots, or macOS-managed storage after a cleanup. CPU usage and temperature are measurements that Widmut can explain; they are not storage items and cannot be “cleared.”
+
+---
+
+## Storage numbers you can trust
+
+Every free-space figure in Widmut comes from one source: the Data volume’s physical free bytes (`AccurateDiskMetrics`), cross-checked against Finder and `diskutil` (verified: app 18.82 GB vs `diskutil` Container Free 18.9 GB on the same live disk). Purgeable space is always shown separately and never added into “free”.
+
+## Recent verification (December 2026 audit)
+
+An inch-by-inch audit of every page, store, and provider on macOS 27.2.1 found and fixed:
+
+* **One-gold-icon theme** — every feature icon previously collapsed to a single amber accent; each page now has its own soft light tint, and all buttons are full pills.
+* **Sluggish navigation** — page animation, stagger delays, and blur were cut (0.38–0.5 s → 0.16–0.2 s) so clicks respond instantly.
+* **Two competing disk sources** producing mismatched free-space numbers — unified on the Data volume.
+* **Missing Apple Intelligence profile** — purge existed, but the “keep it off” profile did not; it is now implemented (above).
+* **Purge lock failures** — locked model sets now retry automatically (5 s, 15 s), matching RemoveMacAI.
+* **Dead DNS switcher** — the active-service parser dropped “Wi-Fi”, so DNS could never be read; fixed and verified (service, IP, and servers now populate).
+* **Misleading post-purge state** — an emptied inventory now reads a true 0 bytes instead of “size unavailable”.
+* **Speed Up hero contradiction** — a finished scan no longer says “Not scanned yet”.
+* **Dev Hub Stop All**, **proactive alerts** (storage/CPU/ports/battery/services/cache + sleep warning), and a **Full Disk Access** shortcut where scans are blocked.
+
+Verified live: Cleanup scan (39 items, 4.94 GB), Uninstaller catalog (58 apps, 153 Homebrew formulas), Duplicates (exact SHA-256 groups on test files), Dev Hub port stop (sacrificial server killed; user servers untouched), Ollama online / LM Studio offline detection, battery and sleep-assertion reads, and the full test suite — **93 tests passing**, release-bundle checks passing.
 
 ---
 

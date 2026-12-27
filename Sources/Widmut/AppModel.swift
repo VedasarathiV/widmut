@@ -73,8 +73,25 @@ enum Page: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Feature icons use Widmut's single accent. Status colors remain semantic.
-    var glow: Glow { .graphite }
+    /// Each page owns one soft tint so icons stay distinguishable at a glance.
+    var glow: Glow {
+        switch self {
+        case .overview: .blue
+        case .recovery: .sage
+        case .cleanup: .magenta
+        case .uninstall: .ember
+        case .devtools: .violet
+        case .optimize: .lime
+        case .storage: .blue
+        case .duplicates: .violet
+        case .power: .lime
+        case .network: .blue
+        case .models: .violet
+        case .privacy: .sage
+        case .activity: .graphite
+        case .settings: .graphite
+        }
+    }
 
     var subtitle: String {
         switch self {
